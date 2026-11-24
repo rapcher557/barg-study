@@ -1,0 +1,225 @@
+import asyncio
+import logging
+import json
+import os
+import tempfile
+import time
+import uuid
+from pathlib import Path
+import httpx
+import settings
+from pdfkeys import extract
+from scoring import questions
+from store import account, personal_backup
+
+log = logging.getLogger("pariya")
+PENDING = {"waiting","review"}
+class TelegramError(RuntimeError):
+    def __init__(self, method, code, retry_after=4):
+        super().__init__(f"Telegram {method} {code}")
+        self.code=code
+        self.retry_after=retry_after
+
+class Telegram:
+    def __init__(self, db):
+        self.db=db
+        self.base=f"{settings.TELEGRAM}/bot{settings.TOKEN}/"
+        self.client=httpx.AsyncClient(timeout=45)
+
+    async def call(self, method, **data):
+        resp=await self.client.post(self.base+method,json=data)
+        obj=resp.json()
+        if not obj.get("ok"):
+            raise TelegramError(method,obj.get("error_code",resp.status_code),obj.get("parameters",{}).get("retry_after",4))
+        return obj["result"]
+
+    def launch_button(self, eid=""):
+        return {"inline_keyboard":[[{"text":"باز کردن دفتر پریا", "web_app":{"url":settings.PUBLIC+("/?exam="+eid if eid else "/")}}]]}
+
+    async def say(self, uid, message, **kw):
+        return await self.call("sendMessage",chat_id=uid,text=message,**kw)
+
+    async def choices(self, uid, file_ref="", page=0):
+        with self.db.transaction() as db:
+            exams=[e for e in account(db,uid)["exams"].values() if e["status"] in PENDING]
+        exams.sort(key=lambda e:e["created"],reverse=True)
+        if not exams:
+            return await self.say(uid,"ابتدا پاسخ‌برگ را در وب‌اپ تحویل بده، سپس PDF را بفرست.",reply_markup=self.launch_button())
+        prefix = file_ref or "new"
+        rows=[[{"text":f"{e['name']} · {e['date']}", "callback_data":f"e:{prefix}:{e['id']}"}] for e in exams[page:page+8]]
+        if page+8<len(exams):
+            rows.append([{"text":"آزمون‌های بعدی", "callback_data":f"p:{prefix}:{page+8}"}])
+        await self.say(uid,"این دفترچه پاسخ مربوط به کدام آزمون است؟",reply_markup={"inline_keyboard":rows})
+
+    async def enqueue(self, uid, key, eid):
+        with self.db.transaction(True) as db:
+            u=account(db,uid)
+            f=u.setdefault("files",{}).get(key)
+            e=u["exams"].get(eid)
+            if not f or not e or e["status"] not in PENDING:
+                return "این انتخاب دیگر فعال نیست. دوباره PDF را بفرست."
+            if f.get("used"):
+                return "این فایل قبلاً برای آزمون انتخاب شده است."
+            job_id=uuid.uuid4().hex[:16]
+            db["jobs"][job_id]={"uid":uid,"exam":eid,"file":f["file"],"name":f["name"],"caption":f["caption"],
+                               "status":"queued","done":[],"created":int(time.time())}
+            f["used"]=True
+            e["jobs"].append(job_id)
+            return f"دفترچه برای «{e['name']}» در صف خواندن است. پس از بررسی، کلید را در وب‌اپ تأیید کن."
+
+    async def handle(self, upd):
+        cb=upd.get("callback_query")
+        m=cb.get("message",{}) if cb else upd.get("message",{})
+        actor=cb.get("from",{}) if cb else m.get("from",{})
+        uid=str(actor.get("id",""))
+        if m.get("chat",{}).get("type")!="private" or uid!=str(m.get("chat",{}).get("id")):
+            return
+        cmd=m.get("text","").split(" ")[0].split("@")[0]
+        if not cb and cmd=="/id":
+            return await self.say(uid,f"شناسهٔ تلگرام تو: {uid}")
+        if uid not in settings.IDS:
+            return
+        if cb:
+            try:
+                await self.call("answerCallbackQuery",callback_query_id=cb["id"])
+            except RuntimeError:
+                pass  # A delayed or replayed callback can expire before acknowledgement.
+            parts=cb.get("data","").split(":")
+            if len(parts)!=3:
+                return
+            kind, ref, val=parts
+            if kind=="p" and val.isdigit():
+                return await self.choices(uid,"" if ref=="new" else ref,int(val))
+            if kind!="e":
+                return
+            if ref!="new":
+                return await self.say(uid,await self.enqueue(uid,ref,val))
+            with self.db.transaction() as db:
+                exam=account(db,uid)["exams"].get(val)
+            if not exam or exam["status"] not in PENDING:
+                return await self.say(uid,"آزمون در انتظار کلید نیست.")
+            sent=await self.say(uid,f"در پاسخ به همین پیام، PDF کلید «{exam['name']}» را بفرست. می‌توانی شمارهٔ صفحات PDF مثل ۲-۴،۶ را در توضیح فایل بنویسی.",reply_markup={"force_reply":True})
+            with self.db.transaction(True) as db:
+                account(db,uid)["prompts"][str(sent["message_id"])]=val
+            return
+        if cmd=="/backup":
+            with self.db.transaction() as db:
+                snapshot=json.dumps(personal_backup(db,uid),ensure_ascii=False,indent=2).encode()
+            resp=await self.client.post(self.base+"sendDocument",data={"chat_id":uid,"caption":"نسخهٔ قابل انتقال دفتر آزمون تو"},files={"document":("pariya.json",snapshot,"application/json")},timeout=90)
+            if not resp.is_success:
+                raise TelegramError("sendDocument",resp.status_code)
+            return
+        if cmd=="/key":
+            return await self.choices(uid)
+        if "document" in m:
+            doc=m["document"]
+            if doc.get("file_size",0)>settings.MAX_MB*1024**2:
+                return await self.say(uid,f"سقف دریافت فعلی {settings.MAX_MB} مگابایت است. صفحه‌های کلید را جدا کن یا فایل را چند بخش کن و هر بخش را برای همین آزمون بفرست.")
+            if not (doc.get("file_name","").lower().endswith(".pdf") or doc.get("mime_type")=="application/pdf"):
+                return await self.say(uid,"دفترچه را به شکل فایل PDF بفرست.")
+            ref=str(m["message_id"])
+            with self.db.transaction(True) as db:
+                u=account(db,uid)
+                files=u.setdefault("files",{})
+                files.setdefault(ref,{"file":doc["file_id"],"name":doc.get("file_name","answers.pdf")[:180],
+                                      "caption":m.get("caption","")[:300]})
+                eid=u["prompts"].get(str(m.get("reply_to_message",{}).get("message_id")))
+            if eid:
+                return await self.say(uid,await self.enqueue(uid,ref,eid))
+            return await self.choices(uid,ref)
+        await self.say(uid,"سلام پریا! از دکمهٔ زیر وارد دفتر آزمون شو. بعد از تحویل پاسخ‌برگ، /key را بزن یا PDF پاسخ‌ها را همین‌جا بفرست و آزمونش را انتخاب کن.",reply_markup=self.launch_button())
+
+    async def poll(self):
+        try:
+            await self.call("setChatMenuButton",menu_button={"type":"web_app","text":"دفتر پریا","web_app":{"url":settings.PUBLIC}})
+        except Exception:
+            log.warning("Menu button setup unavailable")
+        while True:
+            try:
+                with self.db.transaction() as db:
+                    offset=db["offset"]
+                updates=await self.call("getUpdates",offset=offset,timeout=25,allowed_updates=["message","callback_query"])
+                for upd in updates:
+                    try:
+                        await self.handle(upd)
+                    except TelegramError as err:
+                        # A deleted chat or expired message cannot be delivered on retry.
+                        if err.code not in (400,403):
+                            raise
+                        log.warning("Update cannot be delivered (%s)",err.code)
+                    with self.db.transaction(True) as db:
+                        db["offset"]=upd["update_id"]+1
+            except TelegramError as err:
+                log.warning("Polling returned Telegram code %s",err.code)
+                await asyncio.sleep(max(2,min(300,err.retry_after)))
+            except Exception as err:
+                log.warning("Polling unavailable (%s)",type(err).__name__)
+                await asyncio.sleep(4)
+
+    async def download(self, file_id, path):
+        info=await self.call("getFile",file_id=file_id)
+        source=info["file_path"]
+        size=0
+        if os.path.isabs(source):
+            local=Path(source).resolve()
+            if not settings.LOCAL_ROOT or not local.is_relative_to(Path(settings.LOCAL_ROOT).resolve()) or local.stat().st_size>settings.MAX_MB*1024**2:
+                raise ValueError("دسترسی به فایل سرور محلی تلگرام تنظیم نشده یا فایل بزرگ است.")
+            import shutil
+            await asyncio.to_thread(shutil.copyfile,local,path)
+            return
+        url=f"{settings.TELEGRAM}/file/bot{settings.TOKEN}/{source}"
+        async with self.client.stream("GET",url,timeout=120) as resp:
+            resp.raise_for_status()
+            with path.open("wb") as out:
+                async for chunk in resp.aiter_bytes(65536):
+                    size+=len(chunk)
+                    if size>settings.MAX_MB*1024**2:
+                        raise ValueError("فایل را به چند بخش کوچک‌تر تقسیم کن.")
+                    out.write(chunk)
+
+    async def work(self):
+        while True:
+            with self.db.transaction() as db:
+                item=next(((k,j) for k,j in db["jobs"].items() if j["status"] in {"queued","running"}),None)
+            if not item:
+                await asyncio.sleep(1.5)
+                continue
+            jid,job=item
+            uid,eid=job["uid"],job["exam"]
+            with self.db.transaction(True) as db:
+                db["jobs"][jid]["status"]="running"
+                exam=account(db,uid)["exams"][eid]
+                allowed={n for n,s in questions(exam)}
+                previous={n for n,hits in exam["extracted"].items() if any(h["job"]==jid for h in hits)}
+            def checkpoint(method,i,hits,total):
+                with self.db.transaction(True) as db:
+                    j=db["jobs"][jid]
+                    e=account(db,uid)["exams"][eid]
+                    for n,opt in set(hits):
+                        entry={"option":opt,"page":i+1,"method":method,"file":job["name"],"job":jid}
+                        e["extracted"].setdefault(n,[]).append(entry)
+                    j["done"].append(f"{method}:{i}")
+                    j["pages"]=total
+            warning=""
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    path=Path(tmp)/"answers.pdf"
+                    await self.download(job["file"],path)
+                    failed=await asyncio.to_thread(extract,path,allowed,job["caption"],set(job["done"]),checkpoint,previous)
+                    if failed:
+                        warning=f"خواندن تصویری {failed} صفحه ناموفق بود. صفحه‌ها را دوباره بفرست یا کلید را دستی تکمیل کن."
+                state="done"
+            except Exception as err:
+                state="failed"
+                warning=str(err) if isinstance(err,ValueError) and any("\u0600"<=c<="\u06ff" for c in str(err)) else "فایل خوانده نشد. PDF بدون رمز را دوباره بفرست یا کلید را دستی وارد کن."
+            with self.db.transaction(True) as db:
+                j=db["jobs"][jid]
+                j.update(status=state,warning=warning)
+                e=account(db,uid)["exams"][eid]
+                e["status"]="review"
+                e["rev"]+=1
+                name=e["name"]
+            try:
+                await self.say(uid,f"«{name}» · "+(warning or "کلید برای بازبینی آماده است."),reply_markup=self.launch_button(eid))
+            except Exception:
+                log.warning("Could not send review notification")
