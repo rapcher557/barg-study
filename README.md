@@ -31,14 +31,14 @@
 | `ALLOWED_USER_IDS` | شناسهٔ عددی تلگرام پریا؛ برای چند حساب، با ویرگول انگلیسی جدا کن. هر حساب دفتر مستقل دارد. |
 | `DATA_DIR` | `/data`، همان محل نصب Volume |
 | `NVIDIA_API_KEY` | کلید حساب NVIDIA برای تحلیل و خواندن تصویری PDF |
-| `NVIDIA_MODEL` | مدل متنی در API سازگار با Chat Completions؛ پیش‌فرض `qwen/qwen3.5-122b-a10b` |
-| `NVIDIA_VISION_MODEL` | مدل دارای ورودی تصویر با همان API؛ پیش‌فرض `qwen/qwen3.5-122b-a10b` |
+| `NVIDIA_MODEL` | مدل متنی در API سازگار با Chat Completions؛ پیش‌فرض `z-ai/glm-5.3-flash` |
+| `NVIDIA_VISION_MODEL` | مدل دارای ورودی تصویر با همان API؛ پیش‌فرض `z-ai/glm-5.3-flash` |
 
 نام مدل را مطابق دسترسی فعلی حساب NVIDIA انتخاب کن. تنظیمات پیش‌فرض از مسیر `https://integrate.api.nvidia.com/v1/chat/completions` استفاده می‌کند. ظرفیت و دسترسی مدل‌های Preview تابع سرویس‌دهنده است. با کلید خالی، ثبت و تصحیح آزمون، تحلیل عددی، مقایسهٔ تاریخی و خواندن کلیدهای متنی صریح همچنان اجرا می‌شوند.
 
 برای بررسی سرویس، مسیر `/health` را باز کن. برای ورود به دفتر واقعی، دکمهٔ چت خصوصی را بزن. سرور امضای دادهٔ ورود تلگرام، زمان صدور و شناسهٔ مجاز را بررسی می‌کند. اگر بات قدیمی به webhook یک پروژهٔ دیگر وصل است، انتقال بات و غیرفعال‌کردن webhook قبلی را هنگام جابه‌جایی هماهنگ کن.
 
-[راهنمای Volume در Railway](https://docs.railway.com/volumes/reference) · [مینی‌اپ‌های تلگرام](https://core.telegram.org/bots/webapps) · [مدل‌های NVIDIA](https://build.nvidia.com/models?filters=nimType%3Anim_type_preview) · [درخواست متنی و تصویری مدل پیش‌فرض](https://docs.api.nvidia.com/nim/reference/qwen-qwen3-5-122b-a10b-infer)
+[راهنمای Volume در Railway](https://docs.railway.com/volumes/reference) · [مینی‌اپ‌های تلگرام](https://core.telegram.org/bots/webapps) · [مدل‌های NVIDIA](https://build.nvidia.com/models?filters=nimType%3Anim_type_preview) · [درخواست متنی و تصویری مدل پیش‌فرض](https://build.nvidia.com/z-ai/glm-5-3-flash/build)
 
 ## دو روش ثبت آزمون
 

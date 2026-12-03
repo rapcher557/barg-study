@@ -27,5 +27,5 @@ MAX_MB = 20 if TELEGRAM == "https://api.telegram.org" else 150
 DATA = Path(os.getenv("DATA_DIR", os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "./data"))).resolve()
 DEMO = os.getenv("DEMO_MODE") == "1" and not TOKEN and not os.getenv("RAILWAY_ENVIRONMENT") and not PUBLIC
 NVIDIA = os.getenv("NVIDIA_API_KEY", "").strip()
-MODEL = os.getenv("NVIDIA_MODEL", "qwen/qwen3.5-122b-a10b")
-VISION = os.getenv("NVIDIA_VISION_MODEL", "qwen/qwen3.5-122b-a10b")
+MODEL = os.getenv("NVIDIA_MODEL", "z-ai/glm-5.3-flash")
+VISION = os.getenv("NVIDIA_VISION_MODEL", "z-ai/glm-5.3-flash")

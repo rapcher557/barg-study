@@ -49,7 +49,7 @@ class Telegram:
             exams=[e for e in account(db,uid)["exams"].values() if e["status"] in PENDING]
         exams.sort(key=lambda e:e["created"],reverse=True)
         if not exams:
-            return await self.say(uid,"ابتدا پاسخ‌برگ را در وب‌اپ تحویل بده، سپس PDF را بفرست.",reply_markup=self.launch_button())
+            return await self.say(uid,"ابتدا پاسخ‌برگ را در وب‌اپ تحویل بده، سپس عکس یا PDF را بفرست.",reply_markup=self.launch_button())
         prefix = file_ref or "new"
         rows=[[{"text":f"{e['name']} · {e['date']}", "callback_data":f"e:{prefix}:{e['id']}"}] for e in exams[page:page+8]]
         if page+8<len(exams):
@@ -62,15 +62,24 @@ class Telegram:
             f=u.setdefault("files",{}).get(key)
             e=u["exams"].get(eid)
             if not f or not e or e["status"] not in PENDING:
-                return "این انتخاب دیگر فعال نیست. دوباره PDF را بفرست."
+                return "این انتخاب دیگر فعال نیست. دوباره فایل را بفرست."
             if f.get("used"):
                 return "این فایل قبلاً برای آزمون انتخاب شده است."
-            job_id=uuid.uuid4().hex[:16]
-            db["jobs"][job_id]={"uid":uid,"exam":eid,"file":f["file"],"name":f["name"],"caption":f["caption"],
-                               "status":"queued","done":[],"created":int(time.time())}
-            f["used"]=True
-            e["jobs"].append(job_id)
-            return f"دفترچه برای «{e['name']}» در صف خواندن است. پس از بررسی، کلید را در وب‌اپ تأیید کن."
+            group = f.get("group")
+            batch = [item for item in u["files"].values() if item is f or (group and item.get("group")==group)]
+            if any(item.get("exam",eid)!=eid for item in batch):
+                return "این آلبوم قبلاً به آزمون دیگری وصل شده است."
+            for item in batch:
+                if item.get("used"):
+                    continue
+                job_id=uuid.uuid4().hex[:16]
+                db["jobs"][job_id]={"uid":uid,"exam":eid,"file":item["file"],"name":item["name"],
+                    "format":item.get("format","pdf"),"caption":item["caption"],
+                    "status":"queued","done":[],"created":int(time.time())}
+                item.update(used=True,exam=eid)
+                e["jobs"].append(job_id)
+            return f"کلید برای «{e['name']}» در صف خواندن است. پس از بررسی، آن را در وب‌اپ تأیید کن."
+
 
     async def handle(self, upd):
         cb=upd.get("callback_query")
@@ -105,7 +114,7 @@ class Telegram:
                 exam=account(db,uid)["exams"].get(val)
             if not exam or exam["status"] not in PENDING:
                 return await self.say(uid,"آزمون در انتظار کلید نیست.")
-            sent=await self.say(uid,f"در پاسخ به همین پیام، PDF کلید «{exam['name']}» را بفرست. می‌توانی شمارهٔ صفحات PDF مثل ۲-۴،۶ را در توضیح فایل بنویسی.",reply_markup={"force_reply":True})
+            sent=await self.say(uid,f"در پاسخ به همین پیام، اسکرین‌شات‌های کلید (تکی یا آلبوم) یا PDF «{exam['name']}» را بفرست. می‌توانی شمارهٔ صفحات PDF مثل ۲-۴،۶ را در توضیح فایل بنویسی.",reply_markup={"force_reply":True})
             with self.db.transaction(True) as db:
                 account(db,uid)["prompts"][str(sent["message_id"])]=val
             return
@@ -118,23 +127,32 @@ class Telegram:
             return
         if cmd=="/key":
             return await self.choices(uid)
-        if "document" in m:
-            doc=m["document"]
+        if "document" in m or m.get("photo"):
+            photo = bool(m.get("photo"))
+            doc = max(m["photo"],key=lambda v:v["width"]*v["height"]) if photo else m["document"]
             if doc.get("file_size",0)>settings.MAX_MB*1024**2:
-                return await self.say(uid,f"سقف دریافت فعلی {settings.MAX_MB} مگابایت است. صفحه‌های کلید را جدا کن یا فایل را چند بخش کن و هر بخش را برای همین آزمون بفرست.")
-            if not (doc.get("file_name","").lower().endswith(".pdf") or doc.get("mime_type")=="application/pdf"):
-                return await self.say(uid,"دفترچه را به شکل فایل PDF بفرست.")
+                return await self.say(uid,f"سقف هر فایل {settings.MAX_MB} مگابایت است. صفحه‌های کلید را جدا بفرست.")
+            formats={"application/pdf":"pdf","image/jpeg":"jpg","image/png":"png"}
+            ext=Path(doc.get("file_name","")).suffix.lower().lstrip(".")
+            fmt="jpg" if photo else formats.get(doc.get("mime_type"),"jpg" if ext=="jpeg" else ext)
+            if fmt not in {"pdf","jpg","png"}:
+                return await self.say(uid,"PDF یا عکس کلید با فرمت JPEG یا PNG بفرست.")
             ref=str(m["message_id"])
+            group=m.get("media_group_id")
             with self.db.transaction(True) as db:
                 u=account(db,uid)
                 files=u.setdefault("files",{})
-                files.setdefault(ref,{"file":doc["file_id"],"name":doc.get("file_name","answers.pdf")[:180],
-                                      "caption":m.get("caption","")[:300]})
-                eid=u["prompts"].get(str(m.get("reply_to_message",{}).get("message_id")))
+                siblings=[v for k,v in files.items() if k!=ref and group and v.get("group")==group]
+                files.setdefault(ref,{"file":doc["file_id"],"name":doc.get("file_name",f"key-{ref}.{fmt}")[:180],
+                                      "format":fmt,"group":group,"caption":m.get("caption","")[:300]})
+                eid=next((v["exam"] for v in siblings if v.get("exam")),None)
+                eid=eid or u["prompts"].get(str(m.get("reply_to_message",{}).get("message_id")))
+            if siblings and not eid:
+                return
             if eid:
                 return await self.say(uid,await self.enqueue(uid,ref,eid))
             return await self.choices(uid,ref)
-        await self.say(uid,"سلام پریا! از دکمهٔ زیر وارد دفتر آزمون شو. بعد از تحویل پاسخ‌برگ، /key را بزن یا PDF پاسخ‌ها را همین‌جا بفرست و آزمونش را انتخاب کن.",reply_markup=self.launch_button())
+        await self.say(uid,"سلام پریا! از دکمهٔ زیر وارد دفتر آزمون شو. بعد از تحویل پاسخ‌برگ، /key را بزن یا عکس‌های کلید یا PDF پاسخ‌ها را همین‌جا بفرست و آزمونش را انتخاب کن.",reply_markup=self.launch_button())
 
     async def poll(self):
         log.info("Telegram polling starting (public URL configured: %s)", bool(settings.PUBLIC))
@@ -216,7 +234,7 @@ class Telegram:
             warning=""
             try:
                 with tempfile.TemporaryDirectory() as tmp:
-                    path=Path(tmp)/"answers.pdf"
+                    path=Path(tmp)/("answers."+job.get("format","pdf"))
                     await self.download(job["file"],path)
                     failed=await asyncio.to_thread(extract,path,allowed,job["caption"],set(job["done"]),checkpoint,previous)
                     if failed:
@@ -235,7 +253,8 @@ class Telegram:
                 e["status"]="review"
                 e["rev"]+=1
                 name=e["name"]
+                coverage=sum(len({h["option"] for h in hits})==1 for hits in e["extracted"].values())
             try:
-                await self.say(uid,f"«{name}» · "+(warning or f"برای {detected} سؤال در این فایل گزینه پیدا شد. برای تطبیق و تکمیل کلید، دفتر را باز کن."),reply_markup=self.launch_button(eid))
+                await self.say(uid,f"«{name}» · "+(warning or f"برای {detected} سؤال در این فایل گزینه پیدا شد. برای تطبیق و تکمیل کلید، دفتر را باز کن.") + f"\n{coverage} از {len(allowed)} سؤال یک گزینهٔ مشخص دارد.",reply_markup=self.launch_button(eid))
             except Exception:
                 log.warning("Could not send review notification")

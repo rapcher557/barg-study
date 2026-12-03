@@ -166,7 +166,7 @@ function review(e,editing=false){
  for(const [n,v] of Object.entries(edits)){if(v===null)delete key[n];else key[n]=v}
  const keep=()=>storeLocal(draftKey,{keyVersion:e.keyRevision??e.confirmed??0,changes:edits});
  main.innerHTML=intro(esc(e.name),editing?"اصلاح کلید و محاسبهٔ مجدد کارنامه":"پاسخ‌برگت تحویل شده و برای این آزمون محفوظ است.")+`<div class="stack">
- <section class="panel stack"><h2>دفترچهٔ پاسخ آزمون</h2><p>PDF پاسخ را در چت خصوصی بات بفرست و «${esc(e.name)}» را انتخاب کن. برای خواندن چند صفحهٔ مشخص، شمارهٔ صفحه‌های PDF را در توضیح فایل بنویس؛ مثلاً ۲-۴،۶.</p>
+ <section class="panel stack"><h2>دفترچهٔ پاسخ آزمون</h2><p>اسکرین‌شات‌های کلید را تکی یا در یک آلبوم بفرست، یا PDF را در چت بات ارسال کن و «${esc(e.name)}» را انتخاب کن. برای خواندن چند صفحهٔ مشخص، شمارهٔ صفحه‌های PDF را در توضیح فایل بنویس؛ مثلاً ۲-۴،۶.</p>
  <p class="help">${home.ai?"صفحه‌های دارای چیدمان تصویری یا نامشخص برای استخراج گزینه‌ها به مدل NVIDIA ارسال می‌شوند.":"خواندن محلی متن فعال است. برای دفترچه‌های اسکن‌شده، کلید را دستی وارد کن یا مدل تصویری را در سرور فعال کن."}</p>
  ${e.uploads.map(u=>`<div class="note">${esc(u.name)} · ${({queued:"در صف",running:"در حال خواندن",done:"بررسی شد",failed:"ناموفق"})[u.status]}${u.pages?" · "+fmt(u.pages)+" صفحه":""} ${u.detected!=null?" · "+fmt(u.detected)+" سؤال شناسایی‌شده":""} ${esc(u.warning||"")}</div>`).join("")}
  <div class="actions"><button id="refreshKey">بررسی وضعیت دفترچه</button>${tg?.initData?'<button id="toChat">بازگشت به چت بات</button>':""}</div></section>

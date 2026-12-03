@@ -214,6 +214,42 @@ class ApiCase(unittest.TestCase):
         self.assertEqual(self.post(url+"/key",{"rev":3,"key":key}).status_code,200)
         self.assertEqual(self.client.get("/api/"+url,headers=self.h).json()["result"]["percentages"]["bio"],66.67)
 
+    def test_album_shared_selection_and_late_photo(self):
+        eid=self.create("sheet")
+        self.post("exams/"+eid+"/submit",{"rev":0,"answers":{}})
+        async def album():
+            bot=Telegram(self.db)
+            bot.call=AsyncMock()
+            bot.say=AsyncMock()
+            base={"chat":{"type":"private","id":101},"from":{"id":101},"media_group_id":"album"}
+            async def photo(n):
+                await bot.handle({"message":dict(base,message_id=n,photo=[
+                    {"width":80,"height":80,"file_id":"thumbnail"},
+                    {"width":900,"height":900,"file_id":str(n)}])})
+            await photo(101)
+            await photo(102)
+            self.assertEqual(bot.say.await_count,1)
+            await bot.handle({"callback_query":{"id":"cb","from":base["from"],"message":base,"data":"e:101:"+eid}})
+            await photo(103)
+            await photo(103)
+            with self.db.transaction() as db:
+                jobs=list(db["jobs"].values())
+                self.assertEqual([j["file"] for j in jobs],["101","102","103"])
+                self.assertTrue(all(j["format"]=="jpg" and j["exam"]==eid for j in jobs))
+        asyncio.run(album())
+
+    def test_screenshot_overlap(self):
+        events=[]
+        with tempfile.TemporaryDirectory() as tmp, pymupdf.open() as doc:
+            pix=doc.new_page().get_pixmap()
+            for index,ext in enumerate(("png","jpg")):
+                path=Path(tmp)/("key."+ext)
+                pix.save(path)
+                rows=[{"q":90,"option":2},{"q":91+index,"option":3}]
+                with patch.object(settings,"NVIDIA","fixture"), patch.object(pdfkeys,"completion",return_value={"answers":rows}):
+                    pdfkeys.extract(path,{"90","91","92"},"",set(),lambda method,page,hits,total:events.extend(hits))
+        self.assertEqual(set(events),{("90",2),("91",3),("92",3)})
+
     def test_bot_pdf_to_review_to_report_and_other_exam_isolation(self):
         ids=[self.create("sheet") for _ in range(2)]
         for eid in ids:self.post("exams/"+eid+"/submit",{"rev":0,"answers":{"1":1,"2":3}})
