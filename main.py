@@ -4,7 +4,6 @@ import hashlib
 import hmac
 import ipaddress
 import json
-import logging
 import math
 import os
 from pathlib import Path
@@ -14,7 +13,7 @@ import uuid
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictInt
 import settings
@@ -25,6 +24,7 @@ from identity import read_session, session, telegram_user
 from pdfkeys import clean
 from scoring import SUBJECTS, estimate, grade, questions, trends, trajectory
 from store import Database, account, personal_backup
+import practice
 
 dbase = Database(settings.DATA)
 key = hmac.digest(settings.TOKEN.encode() or os.urandom(32), b"pariya.session.v1", "sha256")
@@ -173,6 +173,32 @@ def get_exam(db,uid,eid):
 def finish_result(e):
     e["result"]["historical"]=raw_rank(e["result"]["percentages"])
 
+def manual_result(percentages):
+    numbers=[v for v in percentages.values() if v is not None]
+    if (not numbers or set(percentages)-SUBJECTS.keys() or
+        any(not math.isfinite(x) or not -100/3-1e-8<=x<=100 for x in numbers)):
+        fail("حداقل یک درصد در بازهٔ منفی ۳۳٫۳۳ تا ۱۰۰ وارد کن.")
+    return {"percentages":percentages,"estimate":estimate(percentages)}
+
+class ManualEdit(BaseModel):
+    rev:StrictInt
+    percentages:dict[str,float|None]=Field(max_length=5)
+
+@app.put("/api/exams/{eid}/percentages")
+def edit_percentages(eid:str,body:ManualEdit,uid=Depends(who)):
+    with dbase.transaction(True) as db:
+        u=account(db,uid)
+        exam=get_exam(db,uid,eid)
+        if exam["mode"]!="manual":
+            fail("برای این آزمون، کلید پاسخ‌برگ را ویرایش کن.")
+        if body.percentages==exam["result"]["percentages"]:
+            return {"rev":exam["rev"]}
+        check_rev(exam,body.rev)
+        exam.update(result=manual_result(body.percentages),rev=exam["rev"]+1)
+        finish_result(exam)
+        schedule_coach(u)
+        return {"rev":exam["rev"]}
+
 @app.post("/api/exams")
 def add(body:NewExam,uid=Depends(who)):
     with dbase.transaction(True) as db:
@@ -188,11 +214,7 @@ def add(body:NewExam,uid=Depends(who)):
            "bookletDate":jalali_date(body.bookletDate) if body.bookletDate.strip() else "",
            "mode":body.mode,"created":t,"rev":0,"requestId":str(body.requestId)}
         if body.mode=="manual":
-            p=body.percentages
-            if not p or set(p)-SUBJECTS.keys() or not any(v is not None for v in p.values()) or any(
-                    x is not None and (not math.isfinite(x) or not -100/3-1e-8<=x<=100) for x in p.values()):
-                fail("حداقل یک درصد در بازهٔ منفی ۳۳٫۳۳ تا ۱۰۰ وارد کن.")
-            e.update(status="graded",result={"percentages":p,"estimate":estimate(p)})
+            e.update(status="graded",result=manual_result(body.percentages))
             finish_result(e)
             schedule_coach(u)
         else:
@@ -221,13 +243,15 @@ def home(uid=Depends(who)):
         u=account(db,uid)
         exams=sorted(u["exams"].values(),key=lambda e:(e["date"],e["created"]),reverse=True)
         return {"exams":[short(e) for e in exams],"series":trends(exams),"insight":u["insight"],
-                "subjects":SUBJECTS,"ai":bool(settings.NVIDIA),"demo":settings.DEMO}
+                "subjects":SUBJECTS,"ai":bool(settings.NVIDIA),"demo":settings.DEMO,
+                "goals":u.get("goals",{}),"goalVersion":u.get("goalVersion",0),
+                "reviewDue":practice.due_count(u,practice.today())}
 
 @app.get("/api/exams/{eid}")
 def detail(eid:str,uid=Depends(who)):
     with dbase.transaction() as db:
         e=get_exam(db,uid,eid)
-        return {**e,"serverTime":int(time.time()),"uploads":[{k:j.get(k) for k in ("name","status","warning","pages")} |
+        return {**e,"serverTime":int(time.time()),"uploads":[{k:j.get(k) for k in ("name","status","warning","pages","detected")} |
                 {"processed":len(j["done"])} for jid in e.get("jobs",[]) if (j:=db["jobs"].get(jid))]}
 
 class Answers(BaseModel):
@@ -275,10 +299,15 @@ def confirm(eid:str,body:Confirm,uid=Depends(who)):
         e=get_exam(db,uid,eid)
         if e["mode"]!="sheet" or e["status"]=="active" or any(db["jobs"][j]["status"] in {"running","queued"} for j in e["jobs"]):
             fail("ابتدا پاسخ‌برگ را تحویل بده و منتظر پایان پردازش فایل بمان.",409)
+        if e["status"]=="graded" and e["key"]==body.key and e["rev"]==body.rev+1:
+            return {"ok":True}
         check_rev(e,body.rev)
         if set(body.key)!={n for n,s in questions(e)} or any(v not in (0,1,2,3,4) for v in body.key.values()):
             fail("برای هر سؤال یک گزینه یا «حذف از تصحیح» را انتخاب کن.")
-        e.update(key=body.key,rev=e["rev"]+1,status="graded",confirmed=int(time.time()),result=grade(e,body.key))
+        # A reviewed option becomes obsolete when the confirmed key changes.
+        if "practice" in e:
+            e["practice"]={n:entry for n,entry in e["practice"].items() if e["key"].get(n)==body.key.get(n)}
+        e.update(keyRevision=e["rev"]+1,key=body.key,rev=e["rev"]+1,status="graded",confirmed=int(time.time()),result=grade(e,body.key))
         finish_result(e)
         schedule_coach(u)
         return {"ok":True}
@@ -290,6 +319,47 @@ def update_coach(uid=Depends(who)):
         if settings.NVIDIA and u.get("insight",{}).get("state")!="queued":
             schedule_coach(u)
     return {"ok":True}
+
+class Goals(BaseModel):
+    version:StrictInt
+    values:dict[str,StrictInt]=Field(max_length=5)
+
+@app.put("/api/goals")
+def set_goals(body:Goals,uid=Depends(who)):
+    if set(body.values)-SUBJECTS.keys() or any(not 0<=value<=100 for value in body.values.values()):
+        fail("هدف هر درس باید عدد صحیحی از صفر تا صد باشد.")
+    with dbase.transaction(True) as db:
+        u=account(db,uid)
+        version=u.get("goalVersion",0)
+        if body.version!=version:
+            if u.get("goals",{})==body.values:
+                return {"version":version}
+            fail("هدف‌ها در دستگاه دیگری تغییر کرده‌اند. صفحه را دوباره باز کن.",409)
+        u.update(goals=body.values,goalVersion=version+1)
+        return {"version":version+1}
+
+@app.get("/api/practice")
+def review_cards(uid=Depends(who)):
+    with dbase.transaction() as db:
+        day=practice.today()
+        return {"today":day.isoformat(),"cards":practice.cards(account(db,uid),day)}
+
+class Attempt(BaseModel):
+    requestId:uuid.UUID
+    examRev:StrictInt
+    version:StrictInt
+    option:StrictInt=Field(ge=1,le=4)
+    reason:Literal["","concept","careless","time","recall"]=""
+    note:str=Field(default="",max_length=280)
+
+@app.post("/api/practice/{eid}/{number}")
+def practice_answer(eid:str,number:str,body:Attempt,uid=Depends(who)):
+    with dbase.transaction(True) as db:
+        exam=get_exam(db,uid,eid)
+        try:
+            return practice.record_attempt(exam,number,body,practice.today())
+        except ValueError as err:
+            fail(str(err),409)
 
 @app.get("/api/historical")
 def compare_final(score:float,uid=Depends(who)):
@@ -308,6 +378,9 @@ def export(uid=Depends(who)):
 
 @app.get("/")
 def index():
+    if settings.DEMO:
+        markup=(static/"index.html").read_text(encoding="utf-8")
+        return HTMLResponse(markup.replace('<script src="https://telegram.org/js/telegram-web-app.js" defer></script>',""),headers={"Cache-Control":"no-cache"})
     return FileResponse(static/"index.html",headers={"Cache-Control":"no-cache"})
 
 app.mount("/static",StaticFiles(directory=static),name="assets")

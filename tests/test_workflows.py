@@ -97,6 +97,85 @@ class ApiCase(unittest.TestCase):
                 self.assertEqual(len(db["users"]["101"]["exams"]),4)
                 self.assertEqual(set(db["users"]),{"101"})
 
+    def test_goals_validation_isolation_restoration_and_races(self):
+        def put(version, values):
+            return self.client.put("/api/goals",headers=self.h,json={"version":version,"values":values})
+        self.assertEqual(self.client.get("/api/home",headers=self.h).json()["goals"],{})
+        self.assertEqual(put(0,{"bio":60,"geo":0}).json(),{"version":1})
+        self.assertEqual(put(0,{"bio":60,"geo":0}).status_code,200)
+        self.assertEqual(put(0,{"bio":70}).status_code,409)
+        for values in ({"bio":101},{"bogus":10},{"bio":True}):
+            self.assertEqual(put(1,values).status_code,422)
+        self.assertEqual(self.client.get("/api/home",headers=self.auth(102)).json()["goals"],{})
+        self.assertEqual(self.client.get("/api/export",headers=self.h).json()["users"]["101"]["goals"],{"bio":60,"geo":0})
+        self.assertEqual(put(1,{}).status_code,200)
+
+    def test_manual_edit_updates_home_history_and_scenario(self):
+        eid=self.create("manual")
+        url="/api/exams/"+eid+"/percentages"
+        p={"bio":45,"math":30,"chem":32,"physics":28,"geo":15}
+        def edit(rev,values):
+            return self.client.put(url,headers=self.h,json={"rev":rev,"percentages":values})
+        self.assertEqual(edit(0,p).json(),{"rev":1})
+        self.assertEqual(edit(0,p).status_code,200)
+        self.assertEqual(edit(0,{"bio":0}).status_code,409)
+        self.assertEqual(edit(1,{}).status_code,422)
+        h=self.client.get("/api/home",headers=self.h).json()
+        self.assertEqual(len(h["exams"]),1)
+        self.assertEqual(h["series"]["bio"]["last"],45)
+        self.assertEqual(self.client.get("/api/trajectory",headers=self.h).json()["recent"]["percentages"],p)
+
+    def review_sheet(self):
+        eid=self.create("sheet")
+        base="exams/"+eid
+        self.post(base+"/submit",{"rev":0,"answers":{"1":1,"2":3}})
+        key={"1":1,"2":2,"3":3,"4":0}
+        self.post(base+"/key",{"rev":1,"key":key})
+        return eid,key
+
+    def test_spaced_review_does_not_change_exam_and_uses_tehran_days(self):
+        from datetime import date
+        eid,key=self.review_sheet()
+        url="practice/"+eid+"/2"
+        read=lambda:self.client.get("/api/practice",headers=self.h).json()["cards"]
+        attempt={"requestId":str(uuid.uuid4()),"examRev":2,"version":0,"option":2,
+                 "reason":"careless","note":"واحد را دوباره بخوان"}
+        with patch("practice.today",return_value=date(2026,12,2)):
+            cards=read()
+            self.assertEqual([(c["n"],c["kind"]) for c in cards],[("2","wrong"),("3","blank")])
+            self.assertFalse(any("correct" in c for c in cards))
+            reply=self.post(url,attempt).json()
+            self.assertEqual(reply,{"correct":2,"hit":True,"afterDays":3,"next":"2026-12-05"})
+            self.assertEqual(self.post(url,attempt).json(),reply)
+            self.assertEqual(self.post(url,dict(attempt,requestId=str(uuid.uuid4()))).status_code,409)
+            self.assertEqual(sum(c["due"] for c in read()),1)
+            self.assertEqual(self.client.get("/api/home",headers=self.h).json()["reviewDue"],1)
+            self.assertEqual(self.client.get("/api/practice",headers=self.auth(102)).json()["cards"],[])
+        with patch("practice.today",return_value=date(2026,12,5)):
+            self.assertEqual(sum(c["due"] for c in read()),2)
+            result=self.post(url,dict(attempt,requestId=str(uuid.uuid4()),version=1,option=1)).json()
+            self.assertEqual((result["hit"],result["afterDays"],result["next"]),(False,1,"2026-12-06"))
+        exam=self.client.get("/api/exams/"+eid,headers=self.h).json()
+        self.assertEqual(exam["answers"]["2"],3)
+        self.assertEqual(exam["key"],key)
+        self.assertEqual(exam["result"]["counts"]["bio"],{"correct":1,"wrong":1,"blank":1,"excluded":0})
+        self.assertEqual(exam["practice"]["2"]["attempts"],2)
+        self.assertEqual(self.client.get("/api/export",headers=self.h).json()["users"]["101"]["exams"][eid]["practice"]["2"]["note"],attempt["note"])
+
+    def test_regrading_updates_review_pool_and_rejects_stale_card(self):
+        eid,key=self.review_sheet()
+        payload={"requestId":str(uuid.uuid4()),"examRev":2,"version":0,"option":2}
+        self.post(f"practice/{eid}/2",payload)
+        key["2"]=3
+        first=self.post(f"exams/{eid}/key",{"rev":2,"key":key})
+        self.assertEqual(first.status_code,200)
+        self.assertEqual(self.post(f"exams/{eid}/key",{"rev":2,"key":key}).status_code,200)
+        self.assertEqual(self.post(f"practice/{eid}/2",payload).status_code,409)
+        e=self.client.get("/api/exams/"+eid,headers=self.h).json()
+        self.assertEqual(e["rev"],3)
+        self.assertNotIn("2",e["practice"])
+        self.assertEqual([c["n"] for c in self.client.get("/api/practice",headers=self.h).json()["cards"]],["3"])
+
     def test_sheet_form_validation(self):
         data=self.body("sheet")
         data["blocks"][1]["start"]=2
@@ -196,6 +275,36 @@ class ModelCase(unittest.TestCase):
         self.assertEqual(grade(e,key)["percentages"]["bio"],-33.33)
         e["answers"]={}
         self.assertEqual(grade(e,key)["percentages"]["bio"],0)
+
+    def test_explicit_headers_do_not_count_distractors_in_explanations(self):
+        self.assertEqual(pdfkeys.explicit_pairs("در سؤال ۵ گزینه ۳ اشتباه است.",{"5"}),[])
+        self.assertEqual(pdfkeys.explicit_pairs("۵- گزینه ۳ درست نیست",{"5"}),[])
+        self.assertEqual(pdfkeys.explicit_pairs("۵- گزینه ۲ و گزینه ۳",{"5"}),[("5",2),("5",3)])
+
+    def test_repeated_vision_failures_return_partial_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/"pages.pdf"
+            with pymupdf.open() as doc:
+                for _ in range(7):
+                    doc.new_page()
+                doc[0].insert_text((60,60),"1: 2")
+                doc.save(f)
+            events=[]
+            with patch.object(settings,"NVIDIA","fixture"), patch.object(pdfkeys,"visual_pairs",side_effect=TimeoutError()) as vision:
+                missed=pdfkeys.extract(f,{"1","2"},"",set(),lambda *args:events.append(args))
+            self.assertEqual(vision.call_count,3)
+            self.assertEqual(missed,7)
+            self.assertTrue(any(("1",2) in entry[2] for entry in events))
+
+    def test_nvidia_adapter_parses_real_response_shape_and_retries_rate_limit(self):
+        from unittest.mock import Mock
+        response=Mock(status_code=200)
+        response.json.return_value={"choices":[{"message":{"content":'{"cards":[{"subject":"bio","action":"timed"}]}'}}]}
+        limited=Mock(status_code=429,headers={"retry-after":"1"})
+        with patch.object(settings,"NVIDIA","fixture"),patch("ai.time.sleep"),patch("ai.httpx.post",side_effect=[limited,response]) as post:
+            self.assertEqual(ai.coach({"bio":{"last":50}})[0]["subject"],"bio")
+            self.assertEqual(post.call_count,2)
+            self.assertEqual(post.call_args.kwargs["json"]["stream"],False)
 
     def test_real_rtl_typeset_pdf_and_resume(self):
         with tempfile.TemporaryDirectory() as tmp:

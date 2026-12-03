@@ -195,6 +195,8 @@ class Telegram:
                 with self.db.transaction(True) as db:
                     j=db["jobs"][jid]
                     e=account(db,uid)["exams"][eid]
+                    if f"{method}:{i}" in j["done"]:
+                        return
                     for n,opt in set(hits):
                         entry={"option":opt,"page":i+1,"method":method,"file":job["name"],"job":jid}
                         e["extracted"].setdefault(n,[]).append(entry)
@@ -214,12 +216,15 @@ class Telegram:
                 warning=str(err) if isinstance(err,ValueError) and any("\u0600"<=c<="\u06ff" for c in str(err)) else "فایل خوانده نشد. PDF بدون رمز را دوباره بفرست یا کلید را دستی وارد کن."
             with self.db.transaction(True) as db:
                 j=db["jobs"][jid]
-                j.update(status=state,warning=warning)
                 e=account(db,uid)["exams"][eid]
+                detected=sum(any(h["job"]==jid for h in hits) for hits in e["extracted"].values())
+                if state=="done" and not detected and not warning:
+                    warning="هیچ گزینه‌ای از این فایل تشخیص داده نشد. صفحهٔ کلید را جدا بفرست یا گزینه‌ها را دستی تکمیل کن."
+                j.update(status=state,warning=warning,detected=detected)
                 e["status"]="review"
                 e["rev"]+=1
                 name=e["name"]
             try:
-                await self.say(uid,f"«{name}» · "+(warning or "کلید برای بازبینی آماده است."),reply_markup=self.launch_button(eid))
+                await self.say(uid,f"«{name}» · "+(warning or f"برای {detected} سؤال در این فایل گزینه پیدا شد. برای تطبیق و تکمیل کلید، دفتر را باز کن."),reply_markup=self.launch_button(eid))
             except Exception:
                 log.warning("Could not send review notification")

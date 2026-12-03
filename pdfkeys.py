@@ -14,15 +14,27 @@ def clean(text):
     text = "".join(c for c in text if unicodedata.category(c) != "Mn")
     return text.translate(DIGITS).replace("\u200c", " ").replace("\u200f","").replace("\u200e","")
 
-PAIR = re.compile(r"(?:^|\s)(?:(?:س[ؤو]ال|پرسش|شماره|[Qq](?:uestion)?)\s*)?(\d{1,4})\s*[).:–—\-|：]*(?:\s|[).:–—\-|：])*(?:پاسخ\s*(?:صحیح|درست)?\s*[:：]?\s*)?(?:گزینه(?:\s*ی)?|[Aa]nswer|[Oo]ption)\s*(?:شماره\s*)?[«»():：\[\]]?\s*([1-4])(?!\d)")
+PAIR = re.compile(r"(?:^|\s)(?:(?:س[ؤو]ال|پرسش|شماره|[Qq](?:uestion)?)\s*)?(\d{1,4})[\s).:–—\-|：]*(?:پاسخ\s*(?:صحیح|درست)?\s*[:：]?\s*)?(?:گزینه(?:\s*ی)?|[Aa]nswer|[Oo]ption)\s*(?:شماره\s*)?[«»():：\[\]]?\s*([1-4])(?!\d)")
 SIMPLE = re.compile(r"^\s*(\d{1,4})\s*[:=|]\s*([1-4])\s*$")
 
 def explicit_pairs(text, allowed):
     hits = []
     for line in clean(text).splitlines():
-        for a, b in PAIR.findall(line):
-            if a in allowed:
-                hits.append((a,int(b)))
+        # Only solution headers and consecutive key cells may introduce a pair.
+        # Text discussing another question's distractor is not a solution header.
+        end = 0
+        for match in PAIR.finditer(line):
+            before = line[end:match.start()].strip(" \t|؛;،,«»().-")
+            tail = line[match.end():].lstrip(" \t«»()")
+            end = match.end()
+            if before or re.match(r"(?:نادرست|غلط|اشتباه|حذف|درست نیست|صحیح نیست)", tail):
+                continue
+            n, option = match.groups()
+            if n in allowed:
+                hits.append((n,int(option)))
+                extra = re.match(r"(?:و|یا|/|،)\s*(?:گزینه\s*)?[«»(]?\s*([1-4])(?!\d)",tail)
+                if extra:
+                    hits.append((n,int(extra[1])))
         plain = SIMPLE.fullmatch(line)
         if plain and plain[1] in allowed:
             hits.append((plain[1], int(plain[2])))
@@ -97,22 +109,24 @@ def extract(path: Path, allowed, caption, already_done, checkpoint, previous=())
                 checkpoint("text",i,hits,len(pages))
         if found==allowed or not settings.NVIDIA:
             return 0
-        failed=0
-        for pos,i in enumerate(sorted(pages, key=lambda n:priority.get(n,3))):
-            if f"vision:{i}" in already_done:
-                continue
+        failed = 0
+        consecutive = 0
+        order = sorted((i for i in pages if f"vision:{i}" not in already_done),
+                       key=lambda n: priority.get(n, 3))
+        for pos, i in enumerate(order):
             try:
-                hits=visual_pairs(doc[i],allowed)
-            except httpx.HTTPStatusError as err:
-                if err.response.status_code in (401,402,403,404,429):
-                    return failed+len(pages)-pos
-                failed+=1
+                hits = visual_pairs(doc[i], allowed)
+            except Exception as err:
+                failed += 1
+                consecutive += 1
+                service_unavailable = (isinstance(err, httpx.HTTPStatusError)
+                                       and err.response.status_code in (401, 402, 403, 404, 429))
+                if service_unavailable or consecutive >= 3:
+                    return failed + len(order) - pos - 1
                 continue
-            except Exception:
-                failed+=1
-                continue
-            checkpoint("vision",i,hits,len(pages))
-            found.update(n for n,v in hits)
-            if found==allowed:
+            consecutive = 0
+            checkpoint("vision", i, hits, len(pages))
+            found.update(n for n, _ in hits)
+            if found == allowed:
                 break
         return failed
