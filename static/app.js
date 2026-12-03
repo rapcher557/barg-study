@@ -167,7 +167,7 @@ function review(e,editing=false){
  const keep=()=>storeLocal(draftKey,{keyVersion:e.keyRevision??e.confirmed??0,changes:edits});
  main.innerHTML=intro(esc(e.name),editing?"اصلاح کلید و محاسبهٔ مجدد کارنامه":"پاسخ‌برگت تحویل شده و برای این آزمون محفوظ است.")+`<div class="stack">
  <section class="panel stack"><h2>دفترچهٔ پاسخ آزمون</h2><p>اسکرین‌شات‌های کلید را تکی یا در یک آلبوم بفرست، یا PDF را در چت بات ارسال کن و «${esc(e.name)}» را انتخاب کن. برای خواندن چند صفحهٔ مشخص، شمارهٔ صفحه‌های PDF را در توضیح فایل بنویس؛ مثلاً ۲-۴،۶.</p>
- <p class="help">${home.ai?"صفحه‌های دارای چیدمان تصویری یا نامشخص برای استخراج گزینه‌ها به مدل NVIDIA ارسال می‌شوند.":"خواندن محلی متن فعال است. برای دفترچه‌های اسکن‌شده، کلید را دستی وارد کن یا مدل تصویری را در سرور فعال کن."}</p>
+ <p class="help">${home.ai?"صفحه‌های دارای چیدمان تصویری یا نامشخص برای استخراج گزینه‌ها به مدل rapcher-o1 ارسال می‌شوند.":"خواندن محلی متن فعال است. برای دفترچه‌های اسکن‌شده، کلید را دستی وارد کن یا مدل تصویری را در سرور فعال کن."}</p>
  ${e.uploads.map(u=>`<div class="note">${esc(u.name)} · ${({queued:"در صف",running:"در حال خواندن",done:"بررسی شد",failed:"ناموفق"})[u.status]}${u.pages?" · "+fmt(u.pages)+" صفحه":""} ${u.detected!=null?" · "+fmt(u.detected)+" سؤال شناسایی‌شده":""} ${esc(u.warning||"")}</div>`).join("")}
  <div class="actions"><button id="refreshKey">بررسی وضعیت دفترچه</button>${tg?.initData?'<button id="toChat">بازگشت به چت بات</button>':""}</div></section>
  <section class="panel"><div class="sectionhead"><h2>بازبینی کلید</h2><span class="chip" id="keyCount"></span></div><p class="help">شماره و گزینه را با دفترچه تطبیق بده. «حذف از تصحیح» فقط برای سؤال حذف‌شده است. گزینه‌های نامشخص یا متعارض به انتخاب تو نیاز دارند.</p>
@@ -281,7 +281,7 @@ function trendView(){
  const ins=home.insight;
  main.innerHTML=intro("روند پیشرفت","تغییر درصد هر درس را بین نوبت‌های حل ببین. برای مقایسهٔ هم‌سطح‌تر، یک منبع را انتخاب کن.")+`<div class="stack"><section class="panel"><div class="sectionhead"><h2>نمودار درصد خام</h2><div class="filters"><label>منبع <select id="trendSource"><option value="">همه</option>${sourcesOptions()}</select></label></div></div><div id="trendTabs" class="tabs"></div><div id="trendBody"></div></section>
  <section class="panel" id="trajectory"></section><section class="panel"><h2>اولویت‌های مرور</h2><p class="help">پیشنهاد بر اساس آخرین درصد ثبت‌شدهٔ هر درس در همهٔ منابع</p><div id="localFocus" class="cardlist"></div>
- <div class="sectionhead"><h3>پیشنهاد مدل NVIDIA</h3>${ins.state==="error"?'<button id="retryAI">تلاش دوباره</button>':""}</div><div id="aiCards" class="cardlist"></div></section>
+ <div class="sectionhead"><h3>پیشنهاد مدل هوش مصنوعی rapcher-o1</h3>${ins.state==="error"?'<button id="retryAI">تلاش دوباره</button>':""}</div><div id="aiCards" class="cardlist"></div></section>
  <section class="panel"><h2>مقایسه با نمرهٔ کل نهایی</h2><p class="help">اگر نمرهٔ کل نهایی یک کارنامهٔ رسمی یا عددی برای بررسی یک سناریو داری، رتبه‌های ثبت‌شدهٔ نزدیک به آن را به تفکیک سال ببین.</p>
  <form id="finalForm" class="filters"><label>نمرهٔ کل نهایی<input name="final" inputmode="decimal" required placeholder="مثلاً ۹۰۰۰"></label><button>مقایسه</button></form><div id="finalResult"></div></section></div>`;
  $("#trendSource").value=trendSource;
@@ -295,7 +295,7 @@ function trendView(){
  $("#trendSource").onchange=ev=>{trendSource=ev.target.value;show();trajectorySection()};$("#trendTabs").onclick=ev=>{if(ev.target.dataset.k){trendSubject=ev.target.dataset.k;show()}};show();trajectorySection();
  const ss=Object.entries(home.series).sort((a,b)=>a[1].last-b[1].last).slice(0,2);
  $("#localFocus").innerHTML=ss.length?ss.map(([s,t])=>`<div><b>${S[s]}</b> · آخرین درصد ${pct(t.last)} · میانگین ${pct(t.mean)} در ${fmt(t.n)} آزمون</div>`).join(""):"پس از ثبت اولین آزمون، این بخش تکمیل می‌شود.";
- const updateAI=(v)=>{$("#aiCards").innerHTML=v.state==="ready"?v.cards.map(card=>`<div><b>${S[card.subject]}</b> · ${esc(card.label)}</div>`).join(""):`<p class="help">${!home.ai?"تحلیل عددی فعال است. برای پیشنهاد مدل، کلید NVIDIA را در سرور تنظیم کن.":v.state==="error"?"پیشنهاد مدل دریافت نشد.":v.state==="queued"?"مدل در حال بررسی نتیجه‌هاست…":"در انتظار اولین نتیجه."}</p>`};updateAI(ins);
+ const updateAI=(v)=>{$("#aiCards").innerHTML=v.state==="ready"?v.cards.map(card=>`<div><b>${S[card.subject]}</b> · ${esc(card.label)}</div>`).join(""):`<p class="help">${!home.ai?"تحلیل عددی فعال است. برای پیشنهاد مدل، کلید rapcher-o1 را در سرور تنظیم کن.":v.state==="error"?"پیشنهاد مدل دریافت نشد.":v.state==="queued"?"مدل در حال بررسی نتیجه‌هاست…":"در انتظار اولین نتیجه."}</p>`};updateAI(ins);
  if(ins.state==="queued"){const pollAI=async()=>{if(!$("#aiCards"))return;try{const newer=await api("home");if(!$("#aiCards"))return;if(newer.insight.state!=="queued"){home=newer;trendView()}else poll=setTimeout(pollAI,4000)}catch{if($("#aiCards"))poll=setTimeout(pollAI,7000)}};poll=setTimeout(pollAI,4000)}
  if($("#retryAI"))$("#retryAI").onclick=async()=>{try{await api("coach","POST");await route()}catch(e){notice(e.message)}};
  $("#finalForm").onsubmit=async ev=>{ev.preventDefault();const score=latin(ev.target.elements.final.value);if(!/^\d+(\.\d+)?$/.test(score)){notice("نمره را به صورت عدد وارد کن.");return}
