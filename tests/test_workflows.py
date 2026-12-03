@@ -39,6 +39,12 @@ class ApiCase(unittest.TestCase):
         self.folder=self.stack.enter_context(tempfile.TemporaryDirectory())
         self.db=Database(self.folder)
         self.stack.enter_context(patch.object(main,"dbase",self.db))
+        # These HTTP tests use signed Telegram identities and an offline bot transport.
+        async def idle_worker(_):
+            await asyncio.Event().wait()
+        self.stack.enter_context(patch.object(Telegram,"poll",idle_worker))
+        fake=httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,json={})))
+        self.stack.enter_context(patch("bot.httpx.AsyncClient",return_value=fake))
         self.client=self.stack.enter_context(TestClient(main.app))
         self.h=self.auth(101)
 

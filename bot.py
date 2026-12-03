@@ -12,7 +12,7 @@ from pdfkeys import extract
 from scoring import questions
 from store import account, personal_backup
 
-log = logging.getLogger("pariya")
+log = logging.getLogger("uvicorn.error")
 PENDING = {"waiting","review"}
 class TelegramError(RuntimeError):
     def __init__(self, method, code, retry_after=4):
@@ -34,9 +34,14 @@ class Telegram:
         return obj["result"]
 
     def launch_button(self, eid=""):
+        if not settings.PUBLIC:
+            return {"inline_keyboard":[]}
         return {"inline_keyboard":[[{"text":"باز کردن دفتر پریا", "web_app":{"url":settings.PUBLIC+("/?exam="+eid if eid else "/")}}]]}
 
     async def say(self, uid, message, **kw):
+        if kw.get("reply_markup")=={"inline_keyboard":[]}:
+            kw.pop("reply_markup")
+            message+="\nمینی‌اپ را از پروفایل بات باز کن."
         return await self.call("sendMessage",chat_id=uid,text=message,**kw)
 
     async def choices(self, uid, file_ref="", page=0):
@@ -78,6 +83,8 @@ class Telegram:
         if not cb and cmd=="/id":
             return await self.say(uid,f"شناسهٔ تلگرام تو: {uid}")
         if uid not in settings.IDS:
+            if not cb and cmd=="/start":
+                await self.say(uid,f"شناسهٔ تلگرام تو {uid} است. برای دسترسی، این عدد باید در ALLOWED_USER_IDS ثبت شود.")
             return
         if cb:
             try:
@@ -130,8 +137,10 @@ class Telegram:
         await self.say(uid,"سلام پریا! از دکمهٔ زیر وارد دفتر آزمون شو. بعد از تحویل پاسخ‌برگ، /key را بزن یا PDF پاسخ‌ها را همین‌جا بفرست و آزمونش را انتخاب کن.",reply_markup=self.launch_button())
 
     async def poll(self):
+        log.info("Telegram polling starting (public URL configured: %s)", bool(settings.PUBLIC))
         try:
-            await self.call("setChatMenuButton",menu_button={"type":"web_app","text":"دفتر پریا","web_app":{"url":settings.PUBLIC}})
+            if settings.PUBLIC:
+                await self.call("setChatMenuButton",menu_button={"type":"web_app","text":"دفتر پریا","web_app":{"url":settings.PUBLIC}})
         except Exception:
             log.warning("Menu button setup unavailable")
         while True:
@@ -151,6 +160,8 @@ class Telegram:
                         db["offset"]=upd["update_id"]+1
             except TelegramError as err:
                 log.warning("Polling returned Telegram code %s",err.code)
+                if err.code==409:
+                    log.warning("Check for an active webhook or another getUpdates process using this bot token.")
                 await asyncio.sleep(max(2,min(300,err.retry_after)))
             except Exception as err:
                 log.warning("Polling unavailable (%s)",type(err).__name__)

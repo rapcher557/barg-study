@@ -70,7 +70,7 @@ async def insights_worker():
 async def lifespan(app):
     tasks=[]
     bot=None
-    if settings.TOKEN and settings.PUBLIC.startswith("https://"):
+    if settings.TOKEN:
         bot=Telegram(dbase)
         tasks += [asyncio.create_task(bot.poll()), asyncio.create_task(bot.work())]
     if settings.NVIDIA:
