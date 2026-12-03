@@ -247,6 +247,29 @@ def home(uid=Depends(who)):
                 "goals":u.get("goals",{}),"goalVersion":u.get("goalVersion",0),
                 "reviewDue":practice.due_count(u,practice.today())}
 
+class CohortEdit(BaseModel):
+    rev: StrictInt
+    scope: Literal["کشوری","منطقه","استان","شهر","مدرسه","سایر"]
+    rank: StrictInt | None = Field(default=None,ge=1)
+    population: StrictInt | None = Field(default=None,ge=1)
+    taraz: float | None = Field(default=None,allow_inf_nan=False)
+    means: dict[str,float] = Field(default_factory=dict,max_length=5)
+
+@app.put("/api/exams/{eid}/cohort")
+def save_cohort(eid:str,body:CohortEdit,uid=Depends(who)):
+    with dbase.transaction(True) as db:
+        exam=get_exam(db,uid,eid)
+        if exam["status"]!="graded":
+            fail("ابتدا آزمون را تصحیح کن.")
+        check_rev(exam,body.rev)
+        if body.rank and body.population and body.rank>body.population:
+            fail("رتبه از جمعیت همان گروه بزرگ‌تر است.")
+        if any(s not in SUBJECTS or not math.isfinite(v) or not -33.34<=v<=100 for s,v in body.means.items()):
+            fail("میانگین درس را به درصد وارد کن.")
+        exam["cohort"]=body.model_dump(exclude={"rev"})
+        exam["rev"]+=1
+        return {"rev":exam["rev"]}
+
 @app.get("/api/exams/{eid}")
 def detail(eid:str,uid=Depends(who)):
     with dbase.transaction() as db:

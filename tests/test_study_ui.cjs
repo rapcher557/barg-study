@@ -23,6 +23,10 @@ for(const name of ["study.js","app.js"]){
     run(fs.readFileSync(path.join(__dirname,"../static",name),"utf8").replace(/boot\(\);\s*$/,""));
 }
 async function test(){
+    ctx.exam={date:"1405/05/01",source:"ماز",cohort:{means:{bio:40}},result:{percentages:{bio:50},counts:{bio:{correct:4,wrong:2,blank:2}}}};
+    run('home={series:{bio:{points:[{date:"1405/04/01",id:"a",value:30},{date:"1405/04/02",id:"b",value:98},{date:"1405/06/01",id:"a",value:100}]}},exams:[{source:"ماز",id:"a"},{source:"دیگر",id:"b"}]}');
+    const card=run("personalPanel(exam)");
+    for(const text of ["۳۰٪ (۱)","+۲۰","+۱۰","۶۶٫۶۷٪","۸٫۳۳","برای مرور بعدی"])assert.ok(card.includes(text),text);
     // Only the conflicting answer is resolved by the user's choice. Preserve other offline edits.
     const d={base:{1:1,2:1,3:1},answers:{1:3,2:2}},server={1:4,2:1,3:1,4:2};
     ctx.d=d;ctx.server=server;

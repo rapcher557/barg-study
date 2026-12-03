@@ -66,6 +66,21 @@ class ApiCase(unittest.TestCase):
     def post(self,url,body):
         return self.client.post("/api/"+url,json=body,headers=self.h)
 
+    def test_cohort_validation_and_persistence(self):
+        eid=self.create("manual")
+        url="/api/exams/"+eid
+        stats={"rev":0,"scope":"کشوری","rank":8,"population":120,"taraz":6012,"means":{"bio":0}}
+        def save(body):
+            return self.client.put(url+"/cohort",headers=self.h,json=body)
+        self.assertGreaterEqual(save({**stats,"rank":121}).status_code,400)
+        self.assertGreaterEqual(save({**stats,"means":{"bio":101}}).status_code,400)
+        self.assertEqual(save(stats).status_code,200)
+        self.assertEqual(save(stats).status_code,409)
+        exam=self.client.get(url,headers=self.h).json()
+        self.assertEqual(exam["cohort"]["means"],{"bio":0})
+        self.assertEqual(exam["rev"],1)
+        self.assertEqual(exam["result"]["percentages"]["bio"],0)
+
     def test_authorization_isolation(self):
         self.assertEqual(self.client.get("/api/home").status_code,401)
         self.assertEqual(self.client.post("/api/login",json={"initData":signed(999)}).status_code,403)

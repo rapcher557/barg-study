@@ -184,22 +184,73 @@ function review(e,editing=false){
 }
 function historyPanel(h){
  const range=h.status==="matched"?`<strong class="big">${fmt(h.low)} تا ${fmt(h.high)}</strong>`:"";
- return `<section class="panel stack"><h2>مقایسه با کنکورهای گذشته</h2>${range}<p>${h.status==="incomplete"?"برای مقایسه، درصد هر پنج درس لازم است.":esc(h.note)}</p>
+ return `<section class="panel stack"><h2>مقایسه با کنکورهای گذشته</h2>${range?"<small>بازهٔ رتبهٔ کشوری نمونه‌های مشابه</small>":""}${range}<p>${h.status==="incomplete"?"برای مقایسه، درصد هر پنج درس لازم است.":esc(h.note)}</p>
  <span class="help">${fmt(h.sampleCount)} کارنامهٔ نزدیک از ${fmt(h.totalSamples)} نمونهٔ منتشرشده · رتبهٔ کشوری</span>
  ${h.examples.length?`<div class="tablebox"><table><thead><tr><th>سال</th><th>رتبه</th><th>تراز سوابق</th><th>نمره کل نهایی</th>${Object.values(S).map(l=>`<th>${l}</th>`).join("")}<th>منبع</th></tr></thead><tbody>${h.examples.map(r=>`<tr><td>${fmt(r.year).replace("٬","")}</td><td>${fmt(r.rank)}</td><td>${fmt(r.academicScore)}</td><td>${fmt(r.finalScore)}</td>${Object.keys(S).map(s=>`<td>${pct(r.percentages[s])}</td>`).join("")}<td><a target="_blank" rel="noopener" href="${esc(r.source)}">کارنامه ↗</a></td></tr>`).join("")}</tbody></table></div>`:""}</section>`;
 }
 function modelNote(){return `<details><summary>روش محاسبه و فرض‌های تراز</summary><p>درصد خام برابر است با ۱۰۰ × (۳ × درست − غلط) ÷ (۳ × سؤال‌های قابل تصحیح). نزده امتیاز صفر دارد. برای هر درس، تراز تمرینی برابر است با ۵۰۰۰ + ۱۰۰۰ × (درصد − میانگین فرضی) ÷ انحراف معیار فرضی. تراز کلی میانگین وزنی درس‌های حاضر است.</p>
  <div class="tablebox"><table><thead><tr><th>درس</th><th>ضریب</th><th>میانگین فرضی</th><th>انحراف معیار فرضی</th></tr></thead><tbody>${Object.values(home.subjects).map(s=>`<tr><td>${s.label}</td><td>${fmt(s.weight)}</td><td>${fmt(s.mean)}</td><td>${fmt(s.sd)}</td></tr>`).join("")}</tbody></table></div><p>رتبهٔ شبیه‌سازی در جامعهٔ فرضی ۱۰۰٬۰۰۰ نفری با توزیع نرمال و همبستگی فرضی ۰٫۵ میان درس‌ها محاسبه می‌شود. نمرهٔ نهایی سنجش به جامعهٔ واقعی همان نوبت و سوابق تحصیلی هم بستگی دارد.</p>
- <a href="https://blog.taraz.org/wp-content/uploads/2025/08/vijeh-nameh-1404-01.pdf" target="_blank" rel="noopener">ویژه‌نامهٔ سنجش ۱۴۰۴ ↗</a></details>`}
+ <a href="https://blog.taraz.org/wp-content/uploads/2025/08/vijeh-nameh-1404-01.pdf" target="_blank" rel="noopener">نمونهٔ کارنامهٔ سنجش ۱۴۰۴، صفحهٔ ۳۳ ↗</a> · <a target="_blank" rel="noopener" href="https://aghigh.ac.ir/files/%D9%BE%DB%8C%DA%A9%20%D8%B3%D9%86%D8%AC%D8%B4%201440.pdf#page=8">پیک سنجش، شمارهٔ ۱۴۴۰، توضیح رتبه و سهمیه ↗</a></details>`}
+function cohortPanel(e){
+ const g=e.cohort||{}, rank=g.rank, size=g.population;
+ const numeric=(key,label,value)=>`<label class="field">${label}<input name="${key}" dir="ltr" inputmode="text" value="${esc(value??"")}"></label>`;
+ const fields=Object.entries(S).filter(([s])=>e.result.percentages[s]!=null);
+ return `<section class="panel stack"><h2>جایگاه در همین آزمون</h2><p>${esc(e.source)} · ${esc(e.name)}</p>
+ ${rank||size||g.taraz!=null?`<div class="stats">${stat("تراز مؤسسه",fmt(g.taraz))}${stat("رتبهٔ "+esc(g.scope),fmt(rank))}${stat("جمعیت همین گروه",fmt(size))}</div>`:""}
+ ${rank&&size?`<p>با رتبهٔ ${fmt(rank)} از ${fmt(size)}، نسبتِ رتبه به جمعیت گروه ${pct(100*rank/size)} است.</p>`:""}
+ <details><summary>ثبت یا اصلاح آمار از روی کارنامهٔ مؤسسه</summary><form id="cohortForm" class="stack"><p class="help">رتبه و تعداد شرکت‌کنندگان را از یک گروه بردار. هر عددی که مؤسسه منتشر نکرده خالی بگذار.</p>
+ <div class="fieldgrid"><label class="field">گروه مقایسه<select name="scope">${["کشوری","منطقه","استان","شهر","مدرسه","سایر"].map(x=>`<option ${g.scope===x?"selected":""}>${x}</option>`).join("")}</select></label>
+ ${numeric("rank","رتبه در گروه",rank)}${numeric("population","تعداد شرکت‌کنندگان گروه",size)}${numeric("taraz","تراز اعلام‌شدهٔ مؤسسه",g.taraz)}</div>
+ <h3>میانگین درصد گروه در هر درس</h3><div class="subjectgrid">${fields.map(([s,l])=>numeric(s,l,g.means?.[s])).join("")}</div><button type="submit">ذخیرهٔ آمار آزمون</button></form></details>
+ ${!rank&&!size&&g.taraz==null?"<p class='help'>برای مقایسه با شرکت‌کنندگان همین آزمون، آمار کارنامهٔ مؤسسه را وارد کن.</p>":""}</section>`;
+}
+function bindCohort(e){
+ const form=$("#cohortForm");
+ form.onsubmit=async ev=>{
+   ev.preventDefault();const button=form.querySelector("button");button.disabled=true;
+   try{
+     const read=k=>{const raw=latin(form.elements[k]?.value??"").replace(/[٬,]/g,"");if(!raw)return null;
+       if(!/^-?(?:\d+|\d*\.\d+)$/.test(raw)||!Number.isFinite(Number(raw)))throw Error("عدد واردشده را بررسی کن.");return Number(raw)};
+     const means={};for(const s of Object.keys(S)){const v=read(s);if(v!=null)means[s]=v}
+     await api("exams/"+e.id+"/cohort","PUT",{rev:e.rev,scope:form.elements.scope.value,rank:read("rank"),population:read("population"),taraz:read("taraz"),means});
+     await route();
+   }catch(err){notice(err.message)}finally{button.disabled=false}
+ };
+}
+function personalPanel(e){
+ const rows=Object.entries(S).filter(([s])=>e.result.percentages[s]!=null);
+ const comparison=rows.map(([s,label])=>{
+   const value=e.result.percentages[s],mean=e.cohort?.means?.[s];
+   const earlier=(home.series[s]?.points||[]).filter(p=>p.date<e.date&&home.exams.some(x=>x.id===p.id&&x.source===e.source)).slice(-3);
+   const sorted=earlier.map(p=>p.value).sort((a,b)=>a-b);
+   const mid=Math.floor(sorted.length/2);
+   const median=sorted.length?(sorted[mid]+sorted[Math.floor((sorted.length-1)/2)])/2:null;
+   const delta=v=>v==null?"—":(v>0?"+":"")+fmt(v);
+   const c=e.result.counts?.[s],answered=c?c.correct+c.wrong:0;
+   return `<tr><th>${label}</th><td>${pct(value)}</td><td>${pct(mean)}</td><td>${delta(mean==null?null:value-mean)}</td><td>${median==null?"—":pct(median)+" ("+fmt(sorted.length)+")"}</td><td>${delta(median==null?null:value-median)}</td>${e.result.counts?`<td>${answered?pct(100*c.correct/answered):"—"}</td><td>${fmt(100*c.wrong/(3*(answered+c.blank)))}</td>`:""}</tr>`;
+ });
+ let next="";
+ if(e.result.counts){
+   const ranked=rows.map(([s,label])=>{
+     const {correct,wrong,blank}=e.result.counts[s];
+     return {label,wrong,loss:100*wrong/(3*(correct+wrong+blank))};
+   }).filter(x=>x.wrong>0).sort((a,b)=>b.loss-a.loss);
+   if(ranked.length){const first=ranked[0];next=`<p class="note"><b>برای مرور بعدی</b> · از ${fmt(first.wrong)} پاسخ غلط ${first.label} شروع کن. نمرهٔ منفی این درس ${fmt(first.loss)} واحد درصد از نمرهٔ خام کم کرده؛ بیشترین افت در این آزمون.</p>`;}
+ }
+ return `<section class="panel stack"><h2>در هر درس کجا ایستاده‌ای؟</h2>${next}<p>مبنای شخصی، میانهٔ حداکثر سه آزمون قبلی همین منبع در تاریخ‌های قبل است. تعداد آزمون‌ها در پرانتز آمده و اختلاف‌ها بر حسب واحد درصد هستند. دشواری دفترچه‌ها می‌تواند متفاوت باشد.</p><div class="tablebox"><table><thead><tr><th>درس</th><th>پریا</th><th>میانگین گروه</th><th>فاصله از گروه</th><th>مبنای شخصی</th><th>تغییر شخصی</th>${e.result.counts?"<th>دقت پاسخ‌ها</th><th>افت بابت نمرهٔ منفی</th>":""}</tr></thead><tbody>${comparison.join("")}</tbody></table></div>${e.result.counts?"<p class='help'>دقت، سهم پاسخ‌های درست از سؤال‌های جواب‌داده است. افت نشان می‌دهد اگر سؤال‌های غلط را سفید می‌گذاشتی، درصد این درس چند واحد بالاتر می‌رفت.</p>":""}</section>`;
+}
 function report(e){
  const r=e.result,p=r.percentages,m=r.estimate,c=r.counts,tot=c?Object.values(c).reduce((a,v)=>({correct:a.correct+v.correct,wrong:a.wrong+v.wrong,blank:a.blank+v.blank,excluded:a.excluded+v.excluded}),{correct:0,wrong:0,blank:0,excluded:0}):null;
- main.innerHTML=intro("کارنامهٔ آزمون",esc(e.source)+" · تاریخ حل "+digits(e.date)+(e.bookletDate?" · تاریخ دفترچه "+digits(e.bookletDate):""))+`<div class="stack"><section class="panel reporttop"><div class="kicker">${icon("book")} ${e.mode==="manual"?"ثبت درصد":"پاسخ‌برگ تصحیح‌شده"}</div><h2>${esc(e.name)}</h2><div class="stats">
- ${stat("تراز تمرینی"+(m&&!m.complete?" · جزئی":""),fmt(m?.taraz))}${stat("رتبه در جامعهٔ فرضی",fmt(m?.simRank))}${stat("جمعیت شبیه‌سازی",fmt(m?.population))}</div></section>
+ main.innerHTML=intro("کارنامهٔ آزمون",esc(e.source)+" · تاریخ حل "+digits(e.date)+(e.bookletDate?" · تاریخ دفترچه "+digits(e.bookletDate):""))+`<div class="stack"><section class="panel reporttop"><div class="kicker">${icon("book")} ${e.mode==="manual"?"ثبت درصد":"پاسخ‌برگ تصحیح‌شده"}</div><h2>${esc(e.name)}</h2></section>
+ ${cohortPanel(e)}${personalPanel(e)}
+ <details class="panel"><summary>تراز تمرینی و جایگاه در جامعهٔ فرضی</summary><div class="stats">
+ ${stat("تراز تمرینی"+(m&&!m.complete?" · جزئی":""),fmt(m?.taraz))}${stat("رتبهٔ شبیه‌سازی",fmt(m?.simRank))}${stat("جمعیت فرضی",fmt(m?.population))}</div>${modelNote()}</details>
  <section class="panel"><h2>عملکرد درس‌به‌درس</h2>${tot?`<p class="legend"><b>${fmt(tot.correct)} درست</b> · ${fmt(tot.wrong)} غلط · ${fmt(tot.blank)} نزده · ${fmt(tot.excluded)} حذف</p>`:'<p class="help">منبع این کارنامه درصدهای واردشدهٔ پریاست.</p>'}
- <div class="tablebox"><table><thead><tr><th>درس</th><th>درصد خام</th><th>تراز تمرینی</th>${c?"<th>درست</th><th>غلط</th><th>نزده</th><th>حذف</th>":""}</tr></thead><tbody>${Object.keys(S).map(s=>`<tr><th>${S[s]}</th><td><b>${pct(p[s])}</b></td><td>${fmt(m?.subjectTaraz[s])}</td>${c?["correct","wrong","blank","excluded"].map(k=>`<td>${fmt(c[s]?.[k])}</td>`).join(""):""}</tr>`).join("")}</tbody></table></div>${modelNote()}</section>
+ <div class="tablebox"><table><thead><tr><th>درس</th><th>درصد خام</th><th>تراز تمرینی</th>${c?"<th>درست</th><th>غلط</th><th>نزده</th><th>حذف</th>":""}</tr></thead><tbody>${Object.keys(S).map(s=>`<tr><th>${S[s]}</th><td><b>${pct(p[s])}</b></td><td>${fmt(m?.subjectTaraz[s])}</td>${c?["correct","wrong","blank","excluded"].map(k=>`<td>${fmt(c[s]?.[k])}</td>`).join(""):""}</tr>`).join("")}</tbody></table></div></section>
  ${historyPanel(r.historical)}
  ${c?`<section class="panel"><div class="sectionhead"><h2>ریز پاسخ‌برگ</h2><a href="#key/${e.id}">اصلاح کلید</a></div><div class="filters"><label>نمایش <select id="rowfilter"><option value="">همهٔ سؤال‌ها</option><option>غلط</option><option>نزده</option><option>درست</option><option>حذف</option></select></label></div><div class="tablebox"><table><thead><tr><th>سؤال</th><th>درس</th><th>پاسخ پریا</th><th>گزینهٔ PDF</th><th>کلید تأییدشده</th><th>نتیجه</th></tr></thead><tbody id="comparison"></tbody></table></div></section>`:""}
  <div class="actions"><a class="button primary" href="#trends">دیدن روند پیشرفت ←</a>${e.mode==="manual"?`<a class="button" href="#edit/${e.id}">اصلاح درصدها</a>`:`<a class="button" href="#practice">دفتر مرور</a>`}<a class="button" href="#history">تاریخچه</a></div></div>`;
+ bindCohort(e);
  if(c){const rows=()=>{$("#comparison").innerHTML=entries(e).map(({n,s})=>{const a=e.answers[n],k=e.key[n],v=k===0?"حذف":!a?"نزده":a===k?"درست":"غلط";if($("#rowfilter").value&&$("#rowfilter").value!==v)return "";const ex=extraction(e,n);return `<tr><td>${fmt(n)}</td><td>${S[s]}</td><td>${fmt(a)}</td><td>${ex.options.map(fmt).join(" / ")||"—"}</td><td>${k===0?"حذف":fmt(k)}</td><td class="${v==="غلط"?"bad":v==="درست"?"good":""}">${v}</td></tr>`}).join("")};rows();$("#rowfilter").onchange=rows}
 }
 function draw(canvas,pts){
