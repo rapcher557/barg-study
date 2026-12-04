@@ -23,8 +23,9 @@ from historical import raw_rank, historical_rank
 from identity import read_session, session, telegram_user
 from pdfkeys import clean
 from scoring import SUBJECTS, estimate, grade, questions, trends, trajectory
-from store import Database, account, personal_backup
+from store import Database, account
 import practice
+import backup
 
 dbase = Database(settings.DATA)
 key = hmac.digest(settings.TOKEN.encode() or os.urandom(32), b"pariya.session.v1", "sha256")
@@ -48,23 +49,24 @@ async def insights_worker():
         if not job:
             await asyncio.sleep(1.5)
             continue
-        uid,v,exams=job
-        series=trends(exams)
-        by_id={e["id"]:e for e in exams}
-        summary={}
-        for s,values in series.items():
-            exam=by_id[values["points"][-1]["id"]]
-            summary[s]={k:values[k] for k in ("last","mean","change","best","n")}
-            summary[s]["wrong"]=exam["result"].get("counts",{}).get(s,{}).get("wrong")
-        try:
-            cards=await asyncio.to_thread(coach,summary) if summary else []
-            insight={"state":"ready","cards":cards,"model":settings.MODEL,"generation":v,"at":int(time.time())}
-        except Exception:
-            insight={"state":"error","generation":v}
-        with dbase.transaction(True) as db:
-            u=account(db,uid)
-            if u.get("generation")==v:
-                u["insight"]=insight
+        with dbase.working():
+            uid,v,exams=job
+            series=trends(exams)
+            by_id={e["id"]:e for e in exams}
+            summary={}
+            for s,values in series.items():
+                exam=by_id[values["points"][-1]["id"]]
+                summary[s]={k:values[k] for k in ("last","mean","change","best","n")}
+                summary[s]["wrong"]=exam["result"].get("counts",{}).get(s,{}).get("wrong")
+            try:
+                cards=await asyncio.to_thread(coach,summary) if summary else []
+                insight={"state":"ready","cards":cards,"model":settings.MODEL,"generation":v,"at":int(time.time())}
+            except Exception:
+                insight={"state":"error","generation":v}
+            with dbase.transaction(True) as db:
+                u=account(db,uid)
+                if u.get("generation")==v:
+                    u["insight"]=insight
 
 @asynccontextmanager
 async def lifespan(app):
@@ -263,6 +265,28 @@ def admin(uid=Depends(who)):
         fail("این بخش مخصوص مدیر است.",403)
     return uid
 
+@app.get("/api/admin/backup")
+def full_backup(uid=Depends(admin)):
+    return JSONResponse(backup.export(dbase),headers={"Content-Disposition":"attachment; filename=pariya-full.json"})
+
+@app.post("/api/admin/restore/preview")
+async def preview_restore(req:Request,uid=Depends(admin)):
+    try:
+        return await asyncio.to_thread(backup.stage,dbase,await req.body())
+    except ValueError as err:
+        fail(str(err))
+
+class RestoreConfirm(BaseModel):
+    token:str=Field(min_length=32,max_length=32)
+
+@app.post("/api/admin/restore/confirm")
+async def confirm_restore(body:RestoreConfirm,uid=Depends(admin)):
+    try:
+        backup.restore(dbase,body.token)
+    except ValueError as err:
+        fail(str(err),409)
+    return {"ok":True}
+
 @app.get("/api/admin/exams")
 def admin_exams(uid=Depends(admin)):
     with dbase.transaction() as db:
@@ -437,11 +461,6 @@ def trajectory_view(source:str="",uid=Depends(who)):
     with dbase.transaction() as db:
         exams=account(db,uid)["exams"].values()
         return trajectory([e for e in exams if not source or e["source"]==source])
-
-@app.get("/api/export")
-def export(uid=Depends(who)):
-    with dbase.transaction() as db:
-        return JSONResponse(personal_backup(db,uid),headers={"Content-Disposition":"attachment; filename=pariya.json"})
 
 @app.get("/")
 def index():

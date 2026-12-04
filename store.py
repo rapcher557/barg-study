@@ -11,7 +11,19 @@ class Database:
         self.folder = Path(path)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.file = self.folder / "pariya.json"
+        self.pending_restore=None
+        self.busy=0
         self.mutex = threading.RLock()
+
+    @contextlib.contextmanager
+    def working(self):
+        with self.mutex:
+            self.busy+=1
+        try:
+            yield
+        finally:
+            with self.mutex:
+                self.busy-=1
 
     @contextlib.contextmanager
     def transaction(self, write=False):
@@ -43,7 +55,3 @@ class Database:
 
 def account(db, uid):
     return db["users"].setdefault(uid, {"exams": {}, "insight": {}, "prompts": {}})
-
-def personal_backup(data, uid):
-    return {"schema":1,"users":{uid:account(data,uid)},"offset":data["offset"],
-            "jobs":{k:j for k,j in data["jobs"].items() if j["uid"]==uid}}

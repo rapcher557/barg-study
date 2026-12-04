@@ -10,7 +10,8 @@ import httpx
 import settings
 from pdfkeys import extract
 from scoring import questions
-from store import account, personal_backup
+from store import account
+import backup
 
 log = logging.getLogger("uvicorn.error")
 PENDING = {"waiting","review"}
@@ -100,6 +101,13 @@ class Telegram:
                 await self.call("answerCallbackQuery",callback_query_id=cb["id"])
             except RuntimeError:
                 pass  # A delayed or replayed callback can expire before acknowledgement.
+            action=cb.get("data","")
+            if action.startswith("restore:") and uid==settings.ADMIN_ID:
+                try:
+                    backup.restore(self.db,action.split(":",1)[1])
+                except ValueError as err:
+                    return await self.say(uid,str(err))
+                return await self.say(uid,"بازیابی کامل شد. دفتر را دوباره باز کن.")
             parts=cb.get("data","").split(":")
             if len(parts)!=3:
                 return
@@ -119,12 +127,24 @@ class Telegram:
                 account(db,uid)["prompts"][str(sent["message_id"])]=val
             return
         if cmd=="/backup":
-            with self.db.transaction() as db:
-                snapshot=json.dumps(personal_backup(db,uid),ensure_ascii=False,indent=2).encode()
-            resp=await self.client.post(self.base+"sendDocument",data={"chat_id":uid,"caption":"نسخهٔ قابل انتقال دفتر آزمون تو"},files={"document":("pariya.json",snapshot,"application/json")},timeout=90)
+            if uid!=settings.ADMIN_ID:
+                return await self.say(uid,"پشتیبان کامل در اختیار مدیر است.")
+            snapshot=json.dumps(backup.export(self.db),ensure_ascii=False).encode()
+            resp=await self.client.post(self.base+"sendDocument",data={"chat_id":uid,"caption":"نسخهٔ کامل سامانهٔ برگ"},files={"document":("pariya-full.json",snapshot,"application/json")},timeout=90)
             if not resp.is_success:
                 raise TelegramError("sendDocument",resp.status_code)
             return
+        doc=m.get("document",{})
+        if uid==settings.ADMIN_ID and doc.get("file_name","").lower().endswith(".json"):
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    path=Path(tmp)/"backup.json"
+                    await self.download(doc["file_id"],path)
+                    preview=await asyncio.to_thread(backup.stage,self.db,path.read_bytes())
+            except ValueError as err:
+                return await self.say(uid,str(err))
+            return await self.say(uid,f"نسخه شامل {preview['users']} کاربر، {preview['exams']} آزمون و {preview['jobs']} پردازش است. تأیید، داده‌های فعلی را جایگزین می‌کند.",
+                reply_markup={"inline_keyboard":[[{"text":"تأیید جایگزینی کامل","callback_data":"restore:"+preview["token"]}]]})
         if cmd=="/key":
             return await self.choices(uid)
         if "document" in m or m.get("photo"):
@@ -166,7 +186,7 @@ class Telegram:
                 db.setdefault("notices",[]).append({"id":commit,"at":int(time.time()),"text":message})
         while True:
             with self.db.transaction() as db:
-                uid=next((u for u,state in db["releaseDeliveries"][commit].items() if state=="pending"),None)
+                uid=next((u for u,state in db.get("releaseDeliveries",{}).get(commit,{}).items() if state=="pending"),None)
             if uid is None:
                 return
             try:
@@ -182,7 +202,8 @@ class Telegram:
                 await asyncio.sleep(15)
                 continue
             with self.db.transaction(True) as db:
-                db["releaseDeliveries"][commit][uid]=state
+                if commit in db.get("releaseDeliveries",{}):
+                    db["releaseDeliveries"][commit][uid]=state
             await asyncio.sleep(.2)
 
     async def poll(self):
@@ -199,7 +220,12 @@ class Telegram:
                 updates=await self.call("getUpdates",offset=offset,timeout=25,allowed_updates=["message","callback_query"])
                 for upd in updates:
                     try:
-                        await self.handle(upd)
+                        action=upd.get("callback_query",{}).get("data","")
+                        if action.startswith("restore:"):
+                            await self.handle(upd)
+                        else:
+                            with self.db.working():
+                                await self.handle(upd)
                     except TelegramError as err:
                         # A deleted chat or expired message cannot be delivered on retry.
                         if err.code not in (400,403):
@@ -244,48 +270,49 @@ class Telegram:
             if not item:
                 await asyncio.sleep(1.5)
                 continue
-            jid,job=item
-            uid,eid=job["uid"],job["exam"]
-            with self.db.transaction(True) as db:
-                db["jobs"][jid]["status"]="running"
-                exam=account(db,uid)["exams"][eid]
-                allowed={n for n,s in questions(exam)}
-                previous={n for n,hits in exam["extracted"].items() if any(h["job"]==jid for h in hits)}
-            def checkpoint(method,i,hits,total):
+            with self.db.working():
+                jid,job=item
+                uid,eid=job["uid"],job["exam"]
+                with self.db.transaction(True) as db:
+                    db["jobs"][jid]["status"]="running"
+                    exam=account(db,uid)["exams"][eid]
+                    allowed={n for n,s in questions(exam)}
+                    previous={n for n,hits in exam["extracted"].items() if any(h["job"]==jid for h in hits)}
+                def checkpoint(method,i,hits,total):
+                    with self.db.transaction(True) as db:
+                        j=db["jobs"][jid]
+                        e=account(db,uid)["exams"][eid]
+                        if f"{method}:{i}" in j["done"]:
+                            return
+                        for n,opt in set(hits):
+                            entry={"option":opt,"page":i+1,"method":method,"file":job["name"],"job":jid}
+                            e["extracted"].setdefault(n,[]).append(entry)
+                        j["done"].append(f"{method}:{i}")
+                        j["pages"]=total
+                warning=""
+                try:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path=Path(tmp)/("answers."+job.get("format","pdf"))
+                        await self.download(job["file"],path)
+                        failed=await asyncio.to_thread(extract,path,allowed,job["caption"],set(job["done"]),checkpoint,previous)
+                        if failed:
+                            warning=f"خواندن تصویری {failed} صفحه ناموفق بود. صفحه‌ها را دوباره بفرست یا کلید را دستی تکمیل کن."
+                    state="done"
+                except Exception as err:
+                    state="failed"
+                    warning=str(err) if isinstance(err,ValueError) and any("\u0600"<=c<="\u06ff" for c in str(err)) else "فایل خوانده نشد. PDF بدون رمز را دوباره بفرست یا کلید را دستی وارد کن."
                 with self.db.transaction(True) as db:
                     j=db["jobs"][jid]
                     e=account(db,uid)["exams"][eid]
-                    if f"{method}:{i}" in j["done"]:
-                        return
-                    for n,opt in set(hits):
-                        entry={"option":opt,"page":i+1,"method":method,"file":job["name"],"job":jid}
-                        e["extracted"].setdefault(n,[]).append(entry)
-                    j["done"].append(f"{method}:{i}")
-                    j["pages"]=total
-            warning=""
-            try:
-                with tempfile.TemporaryDirectory() as tmp:
-                    path=Path(tmp)/("answers."+job.get("format","pdf"))
-                    await self.download(job["file"],path)
-                    failed=await asyncio.to_thread(extract,path,allowed,job["caption"],set(job["done"]),checkpoint,previous)
-                    if failed:
-                        warning=f"خواندن تصویری {failed} صفحه ناموفق بود. صفحه‌ها را دوباره بفرست یا کلید را دستی تکمیل کن."
-                state="done"
-            except Exception as err:
-                state="failed"
-                warning=str(err) if isinstance(err,ValueError) and any("\u0600"<=c<="\u06ff" for c in str(err)) else "فایل خوانده نشد. PDF بدون رمز را دوباره بفرست یا کلید را دستی وارد کن."
-            with self.db.transaction(True) as db:
-                j=db["jobs"][jid]
-                e=account(db,uid)["exams"][eid]
-                detected=sum(any(h["job"]==jid for h in hits) for hits in e["extracted"].values())
-                if state=="done" and not detected and not warning:
-                    warning="هیچ گزینه‌ای از این فایل تشخیص داده نشد. صفحهٔ کلید را جدا بفرست یا گزینه‌ها را دستی تکمیل کن."
-                j.update(status=state,warning=warning,detected=detected)
-                e["status"]="review"
-                e["rev"]+=1
-                name=e["name"]
-                coverage=sum(len({h["option"] for h in hits})==1 for hits in e["extracted"].values())
-            try:
-                await self.say(uid,f"«{name}» · "+(warning or f"برای {detected} سؤال در این فایل گزینه پیدا شد. برای تطبیق و تکمیل کلید، دفتر را باز کن.") + f"\n{coverage} از {len(allowed)} سؤال یک گزینهٔ مشخص دارد.",reply_markup=self.launch_button(eid))
-            except Exception:
-                log.warning("Could not send review notification")
+                    detected=sum(any(h["job"]==jid for h in hits) for hits in e["extracted"].values())
+                    if state=="done" and not detected and not warning:
+                        warning="هیچ گزینه‌ای از این فایل تشخیص داده نشد. صفحهٔ کلید را جدا بفرست یا گزینه‌ها را دستی تکمیل کن."
+                    j.update(status=state,warning=warning,detected=detected)
+                    e["status"]="review"
+                    e["rev"]+=1
+                    name=e["name"]
+                    coverage=sum(len({h["option"] for h in hits})==1 for hits in e["extracted"].values())
+                try:
+                    await self.say(uid,f"«{name}» · "+(warning or f"برای {detected} سؤال در این فایل گزینه پیدا شد. برای تطبیق و تکمیل کلید، دفتر را باز کن.") + f"\n{coverage} از {len(allowed)} سؤال یک گزینهٔ مشخص دارد.",reply_markup=self.launch_button(eid))
+                except Exception:
+                    log.warning("Could not send review notification")

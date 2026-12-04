@@ -51,11 +51,10 @@ function dashboard(){
 const sourcesOptions=()=>[...new Set(home.exams.map(e=>e.source))].map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join("");
 function historyView(){
  main.innerHTML=intro("تاریخچهٔ آزمون‌ها","دفترچه، پاسخ‌برگ یا کارنامهٔ هر نوبت را از همین‌جا باز کن.")+`<div class="actions"><a class="button" href="#new/sheet">آزمون زنده / تک‌درس</a><a class="button" href="#new/manual">ثبت درصد / تک‌درس</a></div><div class="panel"><div class="filters"><label>منبع <select id="source"><option value="">همهٔ منابع</option>${sourcesOptions()}</select></label>
- <label>وضعیت <select id="status"><option value="">همه</option>${Object.entries(statusName).map(([k,v])=>`<option value="${k}">${v}</option>`).join("")}</select></label><button id="export">دریافت JSON</button></div><p class="help">در تلگرام می‌توانی با ارسال /backup در چت بات هم نسخهٔ قابل انتقال دفترت را بگیری.</p><div id="list"></div></div>`;
+ <label>وضعیت <select id="status"><option value="">همه</option>${Object.entries(statusName).map(([k,v])=>`<option value="${k}">${v}</option>`).join("")}</select></label></div><div id="list"></div></div>`;
  $("#source").value=filterSource;$("#status").value=filterStatus;
  const update=()=>{$("#list").innerHTML=examRows(home.exams.filter(e=>(!filterSource||e.source===filterSource)&&(!filterStatus||e.status===filterStatus)))};
  $("#source").onchange=e=>{filterSource=e.target.value;update()};$("#status").onchange=e=>{filterStatus=e.target.value;update()};update();
- $("#export").onclick=async()=>{try{const data=await api("export");const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="pariya.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),2500)}catch(e){notice(e.message)}};
 }
 function readPercentages(form, single=null) {
  const result={};

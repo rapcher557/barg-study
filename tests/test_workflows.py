@@ -21,6 +21,7 @@ import httpx
 import pymupdf
 from fastapi.testclient import TestClient
 import ai, main, pdfkeys, settings
+import backup as full_backup
 from bot import Telegram
 from historical import SCORECARDS, historical_rank, raw_rank
 from scoring import estimate, grade
@@ -123,6 +124,57 @@ class ApiCase(unittest.TestCase):
         self.assertEqual(exam["rev"],1)
         self.assertEqual(exam["result"]["percentages"]["bio"],0)
 
+    def test_full_snapshot_to_fresh_volume(self):
+        eid=self.create("manual")
+        self.create("sheet")
+        with patch.object(settings,"ADMIN_ID","102"):
+            headers=self.auth(102)
+            self.client.post("/api/admin/notices",headers=headers,json={"requestId":str(uuid.uuid4()),"text":"اطلاعیه"})
+            with self.db.transaction(True) as db:
+                db["releaseDeliveries"]={"abc":{"101":"done"}}
+                db["users"]["101"]["goals"]={"bio":70}
+                db["offset"]=92
+            snapshot=self.client.get("/api/admin/backup",headers=headers).json()
+            with tempfile.TemporaryDirectory() as folder, patch.object(main,"dbase",Database(folder)):
+                target=main.dbase
+                def preview(box,h=headers):
+                    return self.client.post("/api/admin/restore/preview",headers=h,json=box)
+                self.assertEqual(preview(snapshot,self.h).status_code,403)
+                self.assertEqual(preview({**snapshot,"sha256":"bad"}).status_code,422)
+                self.assertEqual(preview(snapshot["database"]).status_code,422)
+                receipt=preview(snapshot).json()
+                self.assertFalse(target.file.exists())
+                self.assertEqual(receipt["exams"],2)
+                def confirm(h):
+                    return self.client.post("/api/admin/restore/confirm",headers=h,json={"token":receipt["token"]})
+                self.assertEqual(confirm(self.h).status_code,403)
+                with target.working():
+                    self.assertEqual(confirm(headers).status_code,409)
+                self.assertEqual(confirm(headers).status_code,200)
+                self.assertEqual(confirm(headers).status_code,409)
+                with Database(folder).transaction() as restored:
+                    self.assertEqual(restored,snapshot["database"])
+                self.assertEqual(self.client.get("/api/exams/"+eid,headers=self.h).status_code,200)
+
+    def test_admin_chat_restore(self):
+        eid=self.create("manual")
+        raw=json.dumps(full_backup.export(self.db)).encode()
+        with tempfile.TemporaryDirectory() as folder, patch.object(settings,"ADMIN_ID","102"):
+            dest=Database(folder)
+            async def journey():
+                bot=Telegram(dest)
+                bot.say=AsyncMock()
+                bot.call=AsyncMock()
+                async def download(key,path):path.write_bytes(raw)
+                bot.download=download
+                message={"from":{"id":102},"chat":{"id":102,"type":"private"},"message_id":8}
+                await bot.handle({"message":dict(message,document={"file_name":"copy.json","file_id":"t"})})
+                self.assertFalse(dest.file.exists())
+                callback=bot.say.await_args.kwargs["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                await bot.handle({"callback_query":{"data":callback,"id":"1","from":{"id":102},"message":message}})
+            asyncio.run(journey())
+            with dest.transaction() as restored:self.assertIn(eid,restored["users"]["101"]["exams"])
+
     def test_authorization_isolation(self):
         self.assertEqual(self.client.get("/api/home").status_code,401)
         self.assertEqual(self.client.post("/api/login",json={"initData":signed(999)}).status_code,403)
@@ -131,7 +183,7 @@ class ApiCase(unittest.TestCase):
         eid=self.create("manual")
         other=self.auth(102)
         self.assertEqual(self.client.get("/api/exams/"+eid,headers=other).status_code,404)
-        self.assertEqual(self.client.get("/api/export",headers=other).json()["users"]["102"]["exams"],{})
+        self.assertEqual(self.client.get("/api/admin/backup",headers=other).status_code,403)
 
     def test_manual_retries_zero_and_missing(self):
         data=self.body("manual")
@@ -153,7 +205,7 @@ class ApiCase(unittest.TestCase):
         data=self.client.get("/api/trajectory",headers=self.h,params={"source":"ماز"}).json()
         self.assertEqual(len(data["recent"]["exams"]),3)
         self.assertEqual(data["recent"]["percentages"]["bio"],43.33)
-        backup=self.client.get("/api/export",headers=self.h).json()
+        backup=full_backup.export(self.db)["database"]
         with tempfile.TemporaryDirectory() as folder:
             Path(folder,"pariya.json").write_text(json.dumps(backup),encoding="utf-8")
             with Database(folder).transaction() as db:
@@ -170,7 +222,7 @@ class ApiCase(unittest.TestCase):
         for values in ({"bio":101},{"bogus":10},{"bio":True}):
             self.assertEqual(put(1,values).status_code,422)
         self.assertEqual(self.client.get("/api/home",headers=self.auth(102)).json()["goals"],{})
-        self.assertEqual(self.client.get("/api/export",headers=self.h).json()["users"]["101"]["goals"],{"bio":60,"geo":0})
+        self.assertEqual(full_backup.export(self.db)["database"]["users"]["101"]["goals"],{"bio":60,"geo":0})
         self.assertEqual(put(1,{}).status_code,200)
 
     def test_manual_edit_updates_home_history_and_scenario(self):
@@ -223,7 +275,7 @@ class ApiCase(unittest.TestCase):
         self.assertEqual(exam["key"],key)
         self.assertEqual(exam["result"]["counts"]["bio"],{"correct":1,"wrong":1,"blank":1,"excluded":0})
         self.assertEqual(exam["practice"]["2"]["attempts"],2)
-        self.assertEqual(self.client.get("/api/export",headers=self.h).json()["users"]["101"]["exams"][eid]["practice"]["2"]["note"],attempt["note"])
+        self.assertEqual(full_backup.export(self.db)["database"]["users"]["101"]["exams"][eid]["practice"]["2"]["note"],attempt["note"])
 
     def test_regrading_updates_review_pool_and_rejects_stale_card(self):
         eid,key=self.review_sheet()
