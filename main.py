@@ -72,7 +72,7 @@ async def lifespan(app):
     bot=None
     if settings.TOKEN:
         bot=Telegram(dbase)
-        tasks += [asyncio.create_task(bot.poll()), asyncio.create_task(bot.work())]
+        tasks += [asyncio.create_task(bot.poll()), asyncio.create_task(bot.work()), asyncio.create_task(bot.release_updates())]
     if settings.NVIDIA:
         tasks.append(asyncio.create_task(insights_worker()))
     yield
@@ -142,6 +142,7 @@ class Block(BaseModel):
 
 class NewExam(BaseModel):
     requestId:uuid.UUID
+    singleSubject:Literal["bio","physics","chem","math","geo"]|None=None
     mode:Literal["manual","sheet"]
     name:str=Field(min_length=1,max_length=90)
     source:str=Field(min_length=1,max_length=45)
@@ -171,6 +172,8 @@ def get_exam(db,uid,eid):
     return e
 
 def finish_result(e):
+    if e.get("singleSubject"):
+        e["result"]["estimate"]=estimate(e["result"]["percentages"],single=True)
     e["result"]["historical"]=raw_rank(e["result"]["percentages"])
 
 def manual_result(percentages):
@@ -191,6 +194,8 @@ def edit_percentages(eid:str,body:ManualEdit,uid=Depends(who)):
         exam=get_exam(db,uid,eid)
         if exam["mode"]!="manual":
             fail("برای این آزمون، کلید پاسخ‌برگ را ویرایش کن.")
+        if exam.get("singleSubject") and {s for s,p in body.percentages.items() if p is not None}!={exam["singleSubject"]}:
+            fail("فقط درصد درس انتخاب‌شده را ثبت کن.")
         if body.percentages==exam["result"]["percentages"]:
             return {"rev":exam["rev"]}
         check_rev(exam,body.rev)
@@ -213,6 +218,11 @@ def add(body:NewExam,uid=Depends(who)):
         e={"id":eid,"name":body.name.strip(),"source":body.source.strip(),"date":jalali_date(body.date),
            "bookletDate":jalali_date(body.bookletDate) if body.bookletDate.strip() else "",
            "mode":body.mode,"created":t,"rev":0,"requestId":str(body.requestId)}
+        if body.singleSubject:
+            subjects=({s for s,p in body.percentages.items() if p is not None} if body.mode=="manual" else {b.subject for b in body.blocks})
+            if subjects!={body.singleSubject}:
+                fail("درس آزمون و داده‌های ثبت‌شده باید یکسان باشند.")
+            e["singleSubject"]=body.singleSubject
         if body.mode=="manual":
             e.update(status="graded",result=manual_result(body.percentages))
             finish_result(e)
@@ -232,6 +242,7 @@ def add(body:NewExam,uid=Depends(who)):
 
 def short(e):
     row={k:e[k] for k in ["id","name","source","date","bookletDate","status","mode","created"]}
+    row["singleSubject"]=e.get("singleSubject")
     if "result" in e:
         row["percentages"]=e["result"]["percentages"]
         row["estimate"]=e["result"]["estimate"]
@@ -242,10 +253,40 @@ def home(uid=Depends(who)):
     with dbase.transaction() as db:
         u=account(db,uid)
         exams=sorted(u["exams"].values(),key=lambda e:(e["date"],e["created"]),reverse=True)
-        return {"exams":[short(e) for e in exams],"series":trends(exams),"insight":u["insight"],
+        return {"isAdmin":uid==settings.ADMIN_ID,"notices":db.get("notices",[])[-30:][::-1],"exams":[short(e) for e in exams],"series":trends(exams),"insight":u["insight"],
                 "subjects":SUBJECTS,"ai":bool(settings.NVIDIA),"demo":settings.DEMO,
                 "goals":u.get("goals",{}),"goalVersion":u.get("goalVersion",0),
                 "reviewDue":practice.due_count(u,practice.today())}
+
+def admin(uid=Depends(who)):
+    if not settings.ADMIN_ID or uid!=settings.ADMIN_ID:
+        fail("این بخش مخصوص مدیر است.",403)
+    return uid
+
+@app.get("/api/admin/exams")
+def admin_exams(uid=Depends(admin)):
+    with dbase.transaction() as db:
+        return [{"owner":owner,**short(e)} for owner,u in db["users"].items() for e in u["exams"].values()]
+
+@app.get("/api/admin/exams/{owner}/{eid}")
+def admin_exam(owner:str,eid:str,uid=Depends(admin)):
+    data=detail(eid,owner)
+    return data
+
+class Notice(BaseModel):
+    text:str=Field(min_length=1,max_length=1500)
+    requestId:uuid.UUID
+
+@app.post("/api/admin/notices")
+def post_notice(body:Notice,uid=Depends(admin)):
+    message=body.text.strip()
+    if not message:
+        fail("متن اطلاعیه را وارد کن.")
+    with dbase.transaction(True) as db:
+        notices=db.setdefault("notices",[])
+        if not any(n["id"]==str(body.requestId) for n in notices):
+            notices.append({"id":str(body.requestId),"text":message,"at":int(time.time())})
+    return {"ok":True}
 
 class CohortEdit(BaseModel):
     rev: StrictInt
@@ -253,6 +294,7 @@ class CohortEdit(BaseModel):
     rank: StrictInt | None = Field(default=None,ge=1)
     population: StrictInt | None = Field(default=None,ge=1)
     taraz: float | None = Field(default=None,allow_inf_nan=False)
+    subjectSD: float | None = Field(default=None,gt=0,le=100,allow_inf_nan=False)
     means: dict[str,float] = Field(default_factory=dict,max_length=5)
 
 @app.put("/api/exams/{eid}/cohort")
@@ -266,6 +308,8 @@ def save_cohort(eid:str,body:CohortEdit,uid=Depends(who)):
             fail("رتبه از جمعیت همان گروه بزرگ‌تر است.")
         if any(s not in SUBJECTS or not math.isfinite(v) or not -33.34<=v<=100 for s,v in body.means.items()):
             fail("میانگین درس را به درصد وارد کن.")
+        if body.subjectSD is not None and exam.get("singleSubject") not in body.means:
+            fail("میانگین همان درس را همراه انحراف معیار وارد کن.")
         exam["cohort"]=body.model_dump(exclude={"rev"})
         exam["rev"]+=1
         return {"rev":exam["rev"]}

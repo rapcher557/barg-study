@@ -40,3 +40,16 @@ nav a{gap:5px}nav a .icon{width:16px;height:16px}
  #toast{bottom:calc(70px + env(safe-area-inset-bottom))}.timerbar{top:env(safe-area-inset-top)}footer{padding-bottom:12px}.goalInputs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:370px){.heroText{max-width:64%}.hero.studyHero{padding-inline:13px}.question{grid-template-columns:45px 1fr auto}.opts{gap:3px}.opts .pick{min-width:33px;padding:1px 5px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
+
+[hidden]{display:none!important}
+#themeSwitch{margin-inline-start:auto;white-space:nowrap}
+.noticeText,pre{white-space:pre-wrap;overflow-wrap:anywhere}
+textarea{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;font:inherit;min-height:90px;padding:8px}
+:root[data-theme=dark]{color-scheme:dark;--paper:#121d19;--card:#1c2923;--ink:#edf3e6;--green:#acd5b7;--muted:#b3c2b5;--line:#405548;--mint:#344c3a;--lime:#d4e698;--red:#ffaba5;--terra:#ffc293}
+[data-theme=dark] :is(input,select,dialog,.focusPanel,.practiceTop,.timerbar,.note,.cardlist>div,.tiles .tile,.goalRow,.reviewCard,th){background:#25382d;color:var(--ink);border-color:var(--line)}
+[data-theme=dark] :is(.primary,.brandmark,.selected,.focusPanel .button){background:#305d44;color:#f1fae8}
+[data-theme=dark] :is(.hero,.heroText){--lime:#e1eaaa}
+[data-theme=dark] .heroButton{color:#244333}
+
+[data-theme=dark] :is(nav,.feedback,.feedback.miss){background:var(--card);color:var(--ink)}
+[data-theme=dark] :is(.pick.on,.tabs button.on,.retryChoices input:checked+span,.reporttop,nav a.active){background:#355d47;color:#f4fae8}

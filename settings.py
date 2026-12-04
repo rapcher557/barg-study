@@ -29,3 +29,9 @@ DEMO = os.getenv("DEMO_MODE") == "1" and not TOKEN and not os.getenv("RAILWAY_EN
 NVIDIA = os.getenv("NVIDIA_API_KEY", "").strip()
 MODEL = os.getenv("NVIDIA_MODEL", "z-ai/glm-5.3-flash")
 VISION = os.getenv("NVIDIA_VISION_MODEL", "z-ai/glm-5.3-flash")
+
+ADMIN_ID = os.getenv("ADMIN_TELEGRAM_ID","").strip()
+if ADMIN_ID.isascii() and ADMIN_ID.isdecimal() and int(ADMIN_ID)>0:
+    IDS.add(ADMIN_ID)
+else:
+    ADMIN_ID = ""

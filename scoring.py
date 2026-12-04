@@ -14,7 +14,7 @@ COHORT_SIZE = 100_000
 # Cross-subject correlation assumed in the illustrative reference population.
 CORRELATION = 0.5
 
-def estimate(percentages):
+def estimate(percentages, single=False):
     used = {s: p for s, p in percentages.items() if s in SUBJECTS and p is not None}
     if not used:
         return None
@@ -23,8 +23,9 @@ def estimate(percentages):
     weighted_z = sum(w[s] * z[s] for s in used) / sum(w.values())
     variance = CORRELATION + (1 - CORRELATION) * sum((v / sum(w.values()))**2 for v in w.values())
     tail = 0.5 * math.erfc(weighted_z / math.sqrt(2 * variance))
-    return {"model": MODEL, "taraz": round(5000 + 1000 * weighted_z),
-            "simRank": 1 + round((COHORT_SIZE - 1) * tail), "population": COHORT_SIZE,
+    population = 1000 if single else COHORT_SIZE
+    return {"model": "single-z-v1" if single else MODEL, "taraz": round(5000 + 1000 * weighted_z),
+            "simRank": 1 + round((population - 1) * tail), "population": population,
             "complete": len(used) == len(SUBJECTS), "subjects": list(used),
             "subjectTaraz": {s: round(5000 + 1000 * v) for s, v in z.items()}}
 

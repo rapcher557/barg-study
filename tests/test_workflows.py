@@ -66,6 +66,48 @@ class ApiCase(unittest.TestCase):
     def post(self,url,body):
         return self.client.post("/api/"+url,json=body,headers=self.h)
 
+    def test_single_manual_and_sheet(self):
+        for mode in ("manual","sheet"):
+            body=self.body(mode)
+            body.update(singleSubject="bio",percentages={"bio":30},blocks=[{"subject":"bio","start":1,"count":1}])
+            eid=self.post("exams",body).json()["id"]
+            if mode=="sheet":
+                self.post("exams/"+eid+"/submit",{"rev":0,"answers":{"1":1}})
+                self.post("exams/"+eid+"/key",{"rev":1,"key":{"1":1}})
+            exam=self.client.get("/api/exams/"+eid,headers=self.h).json()
+            self.assertEqual(exam["result"]["estimate"]["population"],1000)
+            self.assertEqual(exam["result"]["estimate"]["subjects"],["bio"])
+            self.assertFalse(exam["result"]["estimate"]["complete"])
+        bad=self.body("manual")
+        bad["singleSubject"]="bio"
+        self.assertGreaterEqual(self.post("exams",bad).status_code,400)
+
+    def test_admin_read_only_and_notice(self):
+        eid=self.create("manual")
+        url="/api/admin/exams/101/"+eid
+        with patch.object(settings,"ADMIN_ID","102"):
+            self.assertEqual(self.client.get(url,headers=self.h).status_code,403)
+            admin_headers=self.auth(102)
+            self.assertEqual(self.client.get(url,headers=admin_headers).json()["id"],eid)
+            body={"requestId":str(uuid.uuid4()),"text":"اطلاعیه"}
+            for _ in range(2):
+                self.assertEqual(self.client.post("/api/admin/notices",headers=admin_headers,json=body).status_code,200)
+            home=self.client.get("/api/home",headers=self.h).json()
+            self.assertEqual(len(home["notices"]),1)
+            self.assertFalse(home["isAdmin"])
+            self.assertEqual(self.client.get("/api/exams/"+eid,headers=admin_headers).status_code,404)
+
+    def test_deploy_restart(self):
+        self.create("manual")
+        async def run():
+            bot=Telegram(self.db)
+            bot.say=AsyncMock()
+            with patch.dict(os.environ,{"NOTIFY_DEPLOYS":"1","RAILWAY_GIT_COMMIT_SHA":"abcd1234","RAILWAY_GIT_COMMIT_MESSAGE":"update"}):
+                await bot.release_updates()
+                await bot.release_updates()
+            self.assertEqual(bot.say.await_count,1)
+        asyncio.run(run())
+
     def test_cohort_validation_and_persistence(self):
         eid=self.create("manual")
         url="/api/exams/"+eid

@@ -122,11 +122,11 @@ function practiceView(data) {
 
 function manualEditor(exam) {
     main.innerHTML=intro("اصلاح درصدها",esc(exam.name))+
-        `<form id="editManual" class="panel stack"><div class="subjectgrid">${Object.entries(S).map(([s,l])=>`<label class="field">${l}<input name="p-${s}" dir="ltr" value="${digits(exam.result.percentages[s])}" placeholder="در این آزمون نبود"></label>`).join("")}</div>
+        `<form id="editManual" class="panel stack"><div class="subjectgrid">${Object.entries(S).filter(([s])=>!exam.singleSubject||s===exam.singleSubject).map(([s,l])=>`<label class="field">${l}<input name="p-${s}" dir="ltr" value="${digits(exam.result.percentages[s])}" placeholder="در این آزمون نبود"></label>`).join("")}</div>
         <p class="help">با ذخیره، همین کارنامه و روند پیشرفت از نو محاسبه می‌شوند.</p><div class="actions"><button class="primary">ذخیرهٔ اصلاحات</button><a class="button" href="#exam/${exam.id}">انصراف</a></div><p role="alert" class="error"></p></form>`;
     const form=$("#editManual");
     form.onsubmit=async ev=>{ev.preventDefault();const button=$("button",form);button.disabled=true;
-        try {const percentages=readPercentages(form);await api("exams/"+exam.id+"/percentages","PUT",{rev:exam.rev,percentages});
+        try {const percentages=readPercentages(form,exam.singleSubject);await api("exams/"+exam.id+"/percentages","PUT",{rev:exam.rev,percentages});
             if(form.isConnected)location.hash="exam/"+exam.id;
         }catch(err){$(".error",form).textContent=err.message;button.disabled=false}
     };

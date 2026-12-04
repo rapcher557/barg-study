@@ -154,6 +154,37 @@ class Telegram:
             return await self.choices(uid,ref)
         await self.say(uid,"سلام پریا! از دکمهٔ زیر وارد دفتر آزمون شو. بعد از تحویل پاسخ‌برگ، /key را بزن یا عکس‌های کلید یا PDF پاسخ‌ها را همین‌جا بفرست و آزمونش را انتخاب کن.",reply_markup=self.launch_button())
 
+    async def release_updates(self):
+        commit=os.getenv("RAILWAY_GIT_COMMIT_SHA","").strip()
+        if os.getenv("NOTIFY_DEPLOYS")!="1" or not commit:
+            return
+        message="سامانهٔ برگ به‌روزرسانی شد. GitHub Commit "+commit[:8]+"\n"+os.getenv("RAILWAY_GIT_COMMIT_MESSAGE","")[:1300]
+        with self.db.transaction(True) as db:
+            releases=db.setdefault("releaseDeliveries",{})
+            if commit not in releases:
+                releases[commit]={u:"pending" for u in db["users"] if u in settings.IDS}
+                db.setdefault("notices",[]).append({"id":commit,"at":int(time.time()),"text":message})
+        while True:
+            with self.db.transaction() as db:
+                uid=next((u for u,state in db["releaseDeliveries"][commit].items() if state=="pending"),None)
+            if uid is None:
+                return
+            try:
+                if uid in settings.IDS:
+                    await self.say(uid,message)
+                state="done"
+            except TelegramError as err:
+                if err.code not in (400,403):
+                    await asyncio.sleep(max(5,err.retry_after))
+                    continue
+                state="unavailable"
+            except httpx.HTTPError:
+                await asyncio.sleep(15)
+                continue
+            with self.db.transaction(True) as db:
+                db["releaseDeliveries"][commit][uid]=state
+            await asyncio.sleep(.2)
+
     async def poll(self):
         log.info("Telegram polling starting (public URL configured: %s)", bool(settings.PUBLIC))
         try:
